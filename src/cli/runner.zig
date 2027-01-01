@@ -911,6 +911,9 @@ fn renderSbom(allocator: std.mem.Allocator, app: *zigmund.App) ![]u8 {
 
 const DevConfig = struct {
     watch_interval_ms: u64 = 400,
+    /// Run `zig build` before restarting (skipped outside a zig project).
+    rebuild: bool = true,
+    build_step: []const u8 = "",
     serve_args: [][]const u8,
 
     fn deinit(self: *DevConfig, allocator: std.mem.Allocator) void {
@@ -953,11 +956,31 @@ fn runDevMode(allocator: std.mem.Allocator, args: *std.process.Args.Iterator) !v
         if (current == fingerprint) continue;
 
         fingerprint = current;
-        std.log.info("change detected, restarting server", .{});
+
+        // Rebuild first (when run from a zig project) and keep the current
+        // server running if the build fails, so a typo doesn't take dev down.
+        if (cfg.rebuild and zio.pathExists("build.zig")) {
+            std.log.info("change detected, rebuilding (zig build {s})", .{cfg.build_step});
+            const argv = if (cfg.build_step.len == 0)
+                &[_][]const u8{ "zig", "build" }
+            else
+                &[_][]const u8{ "zig", "build", cfg.build_step };
+            runExternalCommand(allocator, ".", argv) catch {
+                std.log.err("build failed; keeping the previous server running", .{});
+                continue;
+            };
+        } else {
+            std.log.info("change detected, restarting server", .{});
+        }
 
         stopServeProcess(&proc);
         proc.deinit(allocator);
-        proc = try spawnServeProcess(allocator, exe_path, cfg.serve_args);
+        // `zig build run -- dev` runs a binary from .zig-cache; after a rebuild
+        // the fresh one is installed under zig-out/bin.
+        const installed = try std.fmt.allocPrint(allocator, "zig-out/bin/{s}", .{std.fs.path.basename(exe_path)});
+        defer allocator.free(installed);
+        const next_exe = if (cfg.rebuild and zio.pathExists(installed)) installed else exe_path;
+        proc = try spawnServeProcess(allocator, next_exe, cfg.serve_args);
     }
 }
 
@@ -966,7 +989,17 @@ fn parseDevFlags(allocator: std.mem.Allocator, args: *std.process.Args.Iterator)
     errdefer forwarded.deinit(allocator);
 
     var watch_interval_ms: u64 = 400;
+    var rebuild = true;
+    var build_step: []const u8 = "";
     while (args.next()) |arg| {
+        if (std.mem.eql(u8, arg, "--no-rebuild")) {
+            rebuild = false;
+            continue;
+        }
+        if (std.mem.eql(u8, arg, "--build-step")) {
+            build_step = args.next() orelse return error.MissingBuildStepValue;
+            continue;
+        }
         if (std.mem.eql(u8, arg, "--watch-ms")) {
             const raw = args.next() orelse return error.MissingWatchIntervalValue;
             watch_interval_ms = try std.fmt.parseInt(u64, raw, 10);
@@ -979,6 +1012,8 @@ fn parseDevFlags(allocator: std.mem.Allocator, args: *std.process.Args.Iterator)
 
     return .{
         .watch_interval_ms = watch_interval_ms,
+        .rebuild = rebuild,
+        .build_step = build_step,
         .serve_args = try forwarded.toOwnedSlice(allocator),
     };
 }
@@ -1080,7 +1115,9 @@ fn hashDirectoryTree(
 
 fn hashStat(hasher: *std.hash.Wyhash, stat: std.Io.File.Stat) void {
     const size = stat.size;
-    const mtime = stat.mtime;
+    // Hash the value, not the struct bytes: Io.Timestamp holds an i96 whose
+    // padding bytes are undefined and would make the fingerprint random.
+    const mtime: i128 = stat.mtime.toNanoseconds();
     const kind_tag: u16 = @intFromEnum(stat.kind);
 
     hasher.update(std.mem.asBytes(&size));

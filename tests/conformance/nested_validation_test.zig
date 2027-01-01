@@ -102,7 +102,7 @@ test "nested model validation: top-level field constraint violation returns 422"
 
     try std.testing.expectEqual(.unprocessable_entity, bad_name.status);
     try std.testing.expect(std.mem.indexOf(u8, bad_name.body, "min_length") != null);
-    try std.testing.expect(std.mem.indexOf(u8, bad_name.body, "body.name") != null);
+    try std.testing.expect(std.mem.indexOf(u8, bad_name.body, "\"loc\":[\"body\",\"name\"]") != null);
 }
 
 test "nested model validation: nested field constraint violation returns 422 with field path" {
@@ -125,7 +125,7 @@ test "nested model validation: nested field constraint violation returns 422 wit
 
     try std.testing.expectEqual(.unprocessable_entity, bad_zip.status);
     try std.testing.expect(std.mem.indexOf(u8, bad_zip.body, "min_length") != null);
-    try std.testing.expect(std.mem.indexOf(u8, bad_zip.body, "body.address.zip") != null);
+    try std.testing.expect(std.mem.indexOf(u8, bad_zip.body, "\"loc\":[\"body\",\"address\",\"zip\"]") != null);
 }
 
 test "nested model validation: numeric gt constraint on top-level field" {
@@ -148,7 +148,7 @@ test "nested model validation: numeric gt constraint on top-level field" {
 
     try std.testing.expectEqual(.unprocessable_entity, bad_age.status);
     try std.testing.expect(std.mem.indexOf(u8, bad_age.body, "\"type\":\"gt\"") != null);
-    try std.testing.expect(std.mem.indexOf(u8, bad_age.body, "body.age") != null);
+    try std.testing.expect(std.mem.indexOf(u8, bad_age.body, "\"loc\":[\"body\",\"age\"]") != null);
 }
 
 test "nested model validation: nested city empty violates min_length" {
@@ -171,7 +171,7 @@ test "nested model validation: nested city empty violates min_length" {
 
     try std.testing.expectEqual(.unprocessable_entity, bad_city.status);
     try std.testing.expect(std.mem.indexOf(u8, bad_city.body, "min_length") != null);
-    try std.testing.expect(std.mem.indexOf(u8, bad_city.body, "body.address.city") != null);
+    try std.testing.expect(std.mem.indexOf(u8, bad_city.body, "\"loc\":[\"body\",\"address\",\"city\"]") != null);
 }
 
 test "nested model validation: simple struct with ge/le constraints" {
@@ -200,7 +200,7 @@ test "nested model validation: simple struct with ge/le constraints" {
     defer bad_count.deinit(std.testing.allocator);
     try std.testing.expectEqual(.unprocessable_entity, bad_count.status);
     try std.testing.expect(std.mem.indexOf(u8, bad_count.body, "\"type\":\"ge\"") != null);
-    try std.testing.expect(std.mem.indexOf(u8, bad_count.body, "body.count") != null);
+    try std.testing.expect(std.mem.indexOf(u8, bad_count.body, "\"loc\":[\"body\",\"count\"]") != null);
 }
 
 test "nested model validation: max_length on nested zip" {
@@ -223,5 +223,5 @@ test "nested model validation: max_length on nested zip" {
 
     try std.testing.expectEqual(.unprocessable_entity, bad_zip.status);
     try std.testing.expect(std.mem.indexOf(u8, bad_zip.body, "max_length") != null);
-    try std.testing.expect(std.mem.indexOf(u8, bad_zip.body, "body.address.zip") != null);
+    try std.testing.expect(std.mem.indexOf(u8, bad_zip.body, "\"loc\":[\"body\",\"address\",\"zip\"]") != null);
 }

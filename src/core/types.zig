@@ -135,7 +135,88 @@ pub const InjectedBodyField = struct {
     pattern: ?[]const u8 = null,
     enum_values: []const []const u8 = &.{},
     strict: bool = false,
+    /// Full JSON Schema for complex field types (nested objects, arrays of
+    /// objects, enums, nullable). When set, emitted instead of `schema_type`.
+    schema_json: ?[]const u8 = null,
 };
+
+/// Comptime JSON Schema (2020-12 / OpenAPI 3.1) for a Zig type. Optionals are
+/// `anyOf [T, null]`; structs list `properties` and `required`.
+pub fn jsonSchemaLiteral(comptime T: type) []const u8 {
+    return comptime jsonSchemaLiteralDepth(T, 0);
+}
+
+fn jsonSchemaLiteralDepth(comptime T: type, comptime depth: usize) []const u8 {
+    @setEvalBranchQuota(100_000);
+    if (depth > 8) return "{}";
+    if (T == std.Uri) return "{\"type\":\"string\",\"format\":\"uri\"}";
+    if (T == []const u8 or T == []u8) return "{\"type\":\"string\"}";
+    return switch (@typeInfo(T)) {
+        .optional => |opt| "{\"anyOf\":[" ++ jsonSchemaLiteralDepth(opt.child, depth + 1) ++ ",{\"type\":\"null\"}]}",
+        .bool => "{\"type\":\"boolean\"}",
+        .int => |info| std.fmt.comptimePrint("{{\"type\":\"integer\",\"format\":\"{s}\"}}", .{if (info.bits <= 32) "int32" else "int64"}),
+        .float => |info| std.fmt.comptimePrint("{{\"type\":\"number\",\"format\":\"{s}\"}}", .{if (info.bits <= 32) "float" else "double"}),
+        .@"enum" => |info| blk: {
+            var out: []const u8 = "{\"type\":\"string\",\"enum\":[";
+            for (info.fields, 0..) |field, idx| {
+                out = out ++ (if (idx == 0) "" else ",") ++ "\"" ++ field.name ++ "\"";
+            }
+            break :blk out ++ "]}";
+        },
+        .pointer => |ptr| if (ptr.size == .slice)
+            "{\"type\":\"array\",\"items\":" ++ jsonSchemaLiteralDepth(ptr.child, depth + 1) ++ "}"
+        else
+            "{}",
+        .array => |arr| "{\"type\":\"array\",\"items\":" ++ jsonSchemaLiteralDepth(arr.child, depth + 1) ++ "}",
+        .@"struct" => |info| blk: {
+            if (info.is_tuple) break :blk "{\"type\":\"array\"}";
+            var props: []const u8 = "";
+            var required: []const u8 = "";
+            for (info.fields, 0..) |field, idx| {
+                props = props ++ (if (idx == 0) "" else ",") ++ "\"" ++ field.name ++ "\":" ++ jsonSchemaLiteralDepth(field.type, depth + 1);
+                if (field.default_value_ptr == null and @typeInfo(field.type) != .optional) {
+                    required = required ++ (if (required.len == 0) "" else ",") ++ "\"" ++ field.name ++ "\"";
+                }
+            }
+            var out: []const u8 = "{\"type\":\"object\",\"properties\":{" ++ props ++ "}";
+            if (required.len != 0) out = out ++ ",\"required\":[" ++ required ++ "]";
+            break :blk out ++ "}";
+        },
+        else => "{}",
+    };
+}
+
+/// True when a body field of type `T` needs a full schema (not a scalar).
+pub fn needsRichSchema(comptime T: type) bool {
+    return switch (@typeInfo(T)) {
+        .optional => true,
+        .@"enum" => true,
+        .@"struct" => |info| !info.is_tuple,
+        .pointer => |ptr| ptr.size == .slice and ptr.child != u8 and needsRichSchemaChild(ptr.child),
+        else => false,
+    };
+}
+
+fn needsRichSchemaChild(comptime T: type) bool {
+    return switch (@typeInfo(T)) {
+        .@"struct", .@"enum", .optional => true,
+        .pointer => |ptr| ptr.size == .slice and ptr.child != u8,
+        else => false,
+    };
+}
+
+test "jsonSchemaLiteral renders nested, nullable and enum types" {
+    const Kind = enum { a, b };
+    const Inner = struct { zip: []const u8, note: ?[]const u8 = null };
+    const Outer = struct { kind: Kind, inner: Inner, tags: []const Inner, maybe: ?u8 };
+    const schema = jsonSchemaLiteral(Outer);
+    try std.testing.expect(std.mem.indexOf(u8, schema, "\"kind\":{\"type\":\"string\",\"enum\":[\"a\",\"b\"]}") != null);
+    try std.testing.expect(std.mem.indexOf(u8, schema, "\"inner\":{\"type\":\"object\",\"properties\":{\"zip\":{\"type\":\"string\"}") != null);
+    try std.testing.expect(std.mem.indexOf(u8, schema, "\"maybe\":{\"anyOf\":[{\"type\":\"integer\",\"format\":\"int32\"},{\"type\":\"null\"}]}") != null);
+    try std.testing.expect(std.mem.indexOf(u8, schema, "\"required\":[\"kind\",\"inner\",\"tags\"]") != null);
+    const parsed = try std.json.parseFromSlice(std.json.Value, std.testing.allocator, schema, .{});
+    parsed.deinit();
+}
 
 pub const InjectedParameterIn = enum {
     query,
@@ -184,6 +265,8 @@ pub const OpenApiSchemaField = struct {
     schema_format: ?[]const u8 = null,
     is_array: bool = false,
     fields: []const OpenApiSchemaField = &.{},
+    /// Full schema for nullable / enum fields (see `jsonSchemaLiteral`).
+    schema_json: ?[]const u8 = null,
 };
 
 pub const OpenApiSchema = struct {
@@ -694,6 +777,10 @@ fn buildSchemaFields(comptime T: type) [@typeInfo(T).@"struct".fields.len]OpenAp
             .schema_format = field_schema.schema_format,
             .is_array = field_schema.is_array,
             .fields = field_schema.fields,
+            .schema_json = if (comptime isOptionalType(field.type) or @typeInfo(field.type) == .@"enum")
+                jsonSchemaLiteral(field.type)
+            else
+                null,
         };
     }
     return out;

@@ -18,8 +18,26 @@ pub fn validationIssuesToResponse(
 
         try writer.writeAll("{\"loc\":[");
         try writeJsonString(&writer, issue.location.asString());
-        try writer.writeAll(",");
-        try writeJsonString(&writer, issue.field);
+        // Nested body paths ("address.zip", "items.0.qty") become separate loc
+        // elements, list indices as integers, as in FastAPI.
+        if (issue.location == .body and std.mem.indexOfScalar(u8, issue.field, '.') != null) {
+            var parts = std.mem.splitScalar(u8, issue.field, '.');
+            var first = true;
+            while (parts.next()) |part| {
+                defer first = false;
+                // Constraint paths are prefixed with "body"; loc already has it.
+                if (first and std.mem.eql(u8, part, "body")) continue;
+                try writer.writeAll(",");
+                if (part.len != 0 and std.ascii.isDigit(part[0]) and (std.fmt.parseInt(u64, part, 10) catch null) != null) {
+                    try writer.writeAll(part);
+                } else {
+                    try writeJsonString(&writer, part);
+                }
+            }
+        } else {
+            try writer.writeAll(",");
+            try writeJsonString(&writer, issue.field);
+        }
         try writer.writeAll("],");
 
         try writer.writeAll("\"msg\":");

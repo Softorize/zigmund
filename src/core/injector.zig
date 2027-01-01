@@ -1,4 +1,5 @@
 const std = @import("std");
+const zio = @import("../runtime/io.zig");
 const types = @import("types.zig");
 const response_runtime = @import("response_runtime.zig");
 const param_alias = @import("param_alias.zig");
@@ -911,17 +912,48 @@ fn patternMatches(value: []const u8, pattern: []const u8) bool {
 // musl ~72 bytes, macOS ~64 bytes).
 const regex_buf_size = 256;
 
+const RegexSlot = struct {
+    buf: [regex_buf_size]u8 align(@alignOf(usize)) = undefined,
+};
+
+/// Compiled patterns, keyed by pattern text. Patterns come from comptime
+/// route options, so the set is small and fixed; entries live for the process.
+/// POSIX `regexec` is safe to call concurrently on a compiled regex.
+var regex_cache: std.StringHashMapUnmanaged(*RegexSlot) = .empty;
+var regex_cache_lock: zio.Mutex = .{};
+const regex_cache_max = 512;
+
+fn compiledRegex(pattern: []const u8) ?*c.regex_t {
+    regex_cache_lock.lock();
+    defer regex_cache_lock.unlock();
+    if (regex_cache.get(pattern)) |slot| return @ptrCast(&slot.buf);
+    if (regex_cache.count() >= regex_cache_max) return null;
+
+    const gpa = std.heap.c_allocator;
+    const pattern_z = gpa.dupeZ(u8, pattern) catch return null;
+    const slot = gpa.create(RegexSlot) catch {
+        gpa.free(pattern_z);
+        return null;
+    };
+    const regex: *c.regex_t = @ptrCast(&slot.buf);
+    if (c.regcomp(regex, pattern_z.ptr, c.REG_EXTENDED) != 0) {
+        gpa.destroy(slot);
+        gpa.free(pattern_z);
+        return null;
+    }
+    regex_cache.put(gpa, pattern_z[0..pattern.len], slot) catch {
+        c.regfree(regex);
+        gpa.destroy(slot);
+        gpa.free(pattern_z);
+        return null;
+    };
+    return regex;
+}
+
 fn patternMatchesPosix(value: []const u8, pattern: []const u8) ?bool {
     if (pattern.len == 0) return true;
 
-    const pattern_z = std.heap.c_allocator.dupeZ(u8, pattern) catch return null;
-    defer std.heap.c_allocator.free(pattern_z);
-
-    var regex_buf: [regex_buf_size]u8 align(@alignOf(usize)) = undefined;
-    const regex: *c.regex_t = @ptrCast(&regex_buf);
-
-    if (c.regcomp(regex, pattern_z.ptr, c.REG_EXTENDED) != 0) return null;
-    defer c.regfree(regex);
+    const regex = compiledRegex(pattern) orelse return null;
 
     const value_z = std.heap.c_allocator.dupeZ(u8, value) catch return null;
     defer std.heap.c_allocator.free(value_z);
@@ -1720,6 +1752,7 @@ fn buildBodyFields(comptime Marker: type, comptime has_file: bool) [countBodyFie
                 .schema_type = schema.schema_type,
                 .schema_format = schema.schema_format,
                 .is_array = schema.is_array,
+                .schema_json = if (comptime types.needsRichSchema(field.type)) types.jsonSchemaLiteral(field.type) else null,
             };
         }
         return out;

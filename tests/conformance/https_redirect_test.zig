@@ -15,6 +15,8 @@ test "HTTPS redirect passes through when X-Forwarded-Proto is https" {
 
     try app.addMiddleware(zigmund.httpsRedirectMw(std.testing.allocator, .{}));
     try app.get("/api/data", echoHandler, .{});
+    // X-Forwarded-Proto is only honoured behind a trusted proxy.
+    app.active_server_cfg = .{ .trusted_proxy_headers = true };
 
     var client = zigmund.TestClient.init(std.testing.allocator, &app);
     defer client.deinit();
@@ -141,4 +143,34 @@ test "HTTPS redirect without host header does not redirect" {
     defer response.deinit(std.testing.allocator);
 
     try std.testing.expectEqual(.ok, response.status);
+}
+
+test "HTTPS redirect ignores X-Forwarded-Proto from untrusted clients" {
+    var app = try zigmund.App.init(std.testing.allocator, .{ .title = "t", .version = "1" });
+    defer app.deinit();
+    try app.addMiddleware(zigmund.httpsRedirectMw(std.testing.allocator, .{}));
+    try app.get("/api/data", echoHandler, .{});
+    var client = zigmund.TestClient.init(std.testing.allocator, &app);
+    defer client.deinit();
+    var response = try client.requestWithHeaders(.GET, "/api/data", "", &.{
+        .{ .name = "host", .value = "example.com" },
+        .{ .name = "x-forwarded-proto", .value = "https" },
+    });
+    defer response.deinit(std.testing.allocator);
+    try std.testing.expectEqual(std.http.Status.temporary_redirect, response.status);
+}
+
+test "HTTPS redirect refuses hosts outside allowed_hosts" {
+    var app = try zigmund.App.init(std.testing.allocator, .{ .title = "t", .version = "1" });
+    defer app.deinit();
+    try app.addMiddleware(zigmund.httpsRedirectMw(std.testing.allocator, .{ .allowed_hosts = &.{"shop.example.com"} }));
+    try app.get("/", echoHandler, .{});
+    var client = zigmund.TestClient.init(std.testing.allocator, &app);
+    defer client.deinit();
+    var evil = try client.requestWithHeaders(.GET, "/", "", &.{.{ .name = "host", .value = "evil.example" }});
+    defer evil.deinit(std.testing.allocator);
+    try std.testing.expectEqual(std.http.Status.bad_request, evil.status);
+    var good = try client.requestWithHeaders(.GET, "/", "", &.{.{ .name = "host", .value = "shop.example.com" }});
+    defer good.deinit(std.testing.allocator);
+    try std.testing.expectEqual(std.http.Status.temporary_redirect, good.status);
 }

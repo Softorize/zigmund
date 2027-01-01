@@ -1,4 +1,50 @@
 const std = @import("std");
+const zio = @import("../runtime/io.zig");
+
+/// Default per-check budget for readiness probes.
+pub const default_check_timeout_ms: u64 = 2_000;
+
+const CheckTask = struct {
+    check: HealthCheckFn,
+    result: anyerror!void = error.Timeout,
+    done: std.Io.Event = .unset,
+
+    fn run(task: *CheckTask) void {
+        task.result = task.check();
+        task.done.set(zio.get());
+    }
+};
+
+/// Runs every check concurrently, each bounded by `timeout_ms`; a check that
+/// does not finish in time is canceled and reported as `error.Timeout`.
+fn runChecks(allocator: std.mem.Allocator, checks: []const HealthCheckEntry, timeout_ms: u64) ![]anyerror!void {
+    const io = zio.get();
+    const tasks = try allocator.alloc(CheckTask, checks.len);
+    defer allocator.free(tasks);
+    const futures = try allocator.alloc(?std.Io.Future(void), checks.len);
+    defer allocator.free(futures);
+    const results = try allocator.alloc(anyerror!void, checks.len);
+    errdefer allocator.free(results);
+
+    for (checks, 0..) |entry, i| {
+        tasks[i] = .{ .check = entry.check };
+        futures[i] = io.concurrent(CheckTask.run, .{&tasks[i]}) catch null;
+        if (futures[i] == null) tasks[i].run(); // no spare concurrency: run inline
+    }
+    const deadline = std.Io.Clock.Timestamp.fromNow(io, .{ .raw = .fromMilliseconds(@intCast(timeout_ms)), .clock = .awake });
+    for (tasks, 0..) |*task, i| {
+        if (futures[i]) |*future| {
+            task.done.waitTimeout(io, .{ .deadline = deadline }) catch {
+                future.cancel(io);
+                results[i] = error.Timeout;
+                continue;
+            };
+            future.await(io);
+        }
+        results[i] = task.result;
+    }
+    return results;
+}
 
 /// Function type for health check probes.
 pub const HealthCheckFn = *const fn () anyerror!void;
@@ -27,7 +73,13 @@ pub fn liveResponse(allocator: std.mem.Allocator) !LiveResponse {
 
 /// Build the readiness JSON response by running all registered checks.
 pub fn readyResponse(allocator: std.mem.Allocator, checks: []const HealthCheckEntry) !ReadyResult {
+    return readyResponseWithTimeout(allocator, checks, default_check_timeout_ms);
+}
+
+pub fn readyResponseWithTimeout(allocator: std.mem.Allocator, checks: []const HealthCheckEntry, timeout_ms: u64) !ReadyResult {
     var all_ok = true;
+    const outcomes = try runChecks(allocator, checks, timeout_ms);
+    defer allocator.free(outcomes);
 
     // Build the checks JSON object
     var parts: std.ArrayList(u8) = .empty;
@@ -44,8 +96,8 @@ pub fn readyResponse(allocator: std.mem.Allocator, checks: []const HealthCheckEn
         results.deinit(allocator);
     }
 
-    for (checks) |entry| {
-        entry.check() catch |err| {
+    for (checks, outcomes) |entry, outcome| {
+        outcome catch |err| {
             all_ok = false;
             const msg = try std.fmt.allocPrint(allocator, "failed: {s}", .{@errorName(err)});
             try results.append(allocator, .{ .name = entry.name, .ok = false, .err_msg = msg });

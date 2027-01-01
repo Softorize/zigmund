@@ -114,6 +114,13 @@ pub const Request = struct {
     /// route handler (e.g. CSRF/rate-limit/trusted-host rejections, redirects).
     /// Response middleware still runs on it.
     early_response: ?Response = null,
+    multipart_cache: ?[]const MultipartPart = null,
+    /// Handler time budget set by `timeoutMw`; enforced with cancelation.
+    deadline_ms: ?u64 = null,
+    deadline_message: []const u8 = "Request timeout",
+    /// Dependency names resolved by the route dependency registry (as opposed
+    /// to values seeded by the framework or middleware).
+    registry_resolved: std.StringHashMapUnmanaged(void) = .empty,
     /// The app whose `prepareRequestContext` last ran for this request
     /// (mounted sub-apps re-prepare with their own state).
     context_prepared_by: ?*const anyopaque = null,
@@ -199,6 +206,14 @@ pub const Request = struct {
     /// Short-circuit the request from a request middleware: the route handler
     /// is skipped and `response` is sent after response middleware runs.
     /// Takes ownership of `response`; a previously set early response is freed.
+    pub fn markRegistryResolved(self: *Request, key: []const u8) !void {
+        try self.registry_resolved.put(self.arena.allocator(), key, {});
+    }
+
+    pub fn isRegistryResolved(self: *const Request, key: []const u8) bool {
+        return self.registry_resolved.contains(key);
+    }
+
     pub fn respondEarly(self: *Request, response: Response) void {
         if (self.early_response) |*previous| previous.deinit(self.allocator);
         self.early_response = response;
@@ -400,8 +415,16 @@ pub const Request = struct {
         };
     }
 
+    /// Parse the JSON body into `T` with Pydantic-style validation:
+    /// * syntax errors -> one `json_invalid` issue;
+    /// * otherwise the document is checked against `T` and *every* problem is
+    ///   reported with its field path (`loc: ["body","address","zip"]`):
+    ///   `missing`, `int_type`, `string_type`, `enum`, `extra_forbidden`, ...;
+    /// * unknown fields are ignored unless `T` declares
+    ///   `pub const zigmund_forbid_extra = true;`.
     pub fn bodyJsonLeaky(self: *Request, comptime T: type) !T {
-        return std.json.parseFromSliceLeaky(T, self.arena.allocator(), self.body, .{}) catch {
+        const arena = self.arena.allocator();
+        const tree = std.json.parseFromSliceLeaky(std.json.Value, arena, self.body, .{}) catch {
             try self.addValidationIssue(.{
                 .location = .body,
                 .field = "body",
@@ -412,6 +435,112 @@ pub const Request = struct {
             });
             return error.ValidationFailed;
         };
+        const before = self.validation_issues.items.len;
+        try self.validateJsonShape(T, tree, "");
+        if (self.validation_issues.items.len > before) return error.ValidationFailed;
+
+        return std.json.parseFromValueLeaky(T, arena, tree, .{
+            .ignore_unknown_fields = !forbidsExtra(T),
+        }) catch {
+            try self.addValidationIssue(.{
+                .location = .body,
+                .field = "body",
+                .message = "Input does not match the expected schema",
+                .issue_type = "model_type",
+                .input = null,
+            });
+            return error.ValidationFailed;
+        };
+    }
+
+    fn forbidsExtra(comptime T: type) bool {
+        const Base = if (@typeInfo(T) == .optional) @typeInfo(T).optional.child else T;
+        if (@typeInfo(Base) != .@"struct") return false;
+        return @hasDecl(Base, "zigmund_forbid_extra") and Base.zigmund_forbid_extra;
+    }
+
+    fn jsonFieldPath(self: *Request, parent: []const u8, child: []const u8) ![]const u8 {
+        if (parent.len == 0) return child;
+        return std.fmt.allocPrint(self.arena.allocator(), "{s}.{s}", .{ parent, child });
+    }
+
+    fn addShapeIssue(self: *Request, path: []const u8, message: []const u8, issue_type: []const u8) !void {
+        try self.addValidationIssue(.{
+            .location = .body,
+            .field = if (path.len == 0) "body" else path,
+            .message = message,
+            .issue_type = issue_type,
+            .input = null,
+        });
+    }
+
+    /// Walks `value` against the Zig type `T`, recording every mismatch.
+    /// Types with custom JSON parsing (`jsonParse`/`jsonParseFromValue`),
+    /// unions and `std.json.Value` are left to the std parser.
+    fn validateJsonShape(self: *Request, comptime T: type, value: std.json.Value, path: []const u8) !void {
+        if (T == std.json.Value) return;
+        switch (@typeInfo(T)) {
+            .optional => |opt| {
+                if (value == .null) return;
+                return self.validateJsonShape(opt.child, value, path);
+            },
+            .bool => if (value != .bool) try self.addShapeIssue(path, "Input should be a valid boolean", "bool_type"),
+            .int => switch (value) {
+                .integer => |i| if (std.math.cast(T, i) == null) try self.addShapeIssue(path, "Input is out of range for this integer", "int_range"),
+                .number_string => |n| _ = std.fmt.parseInt(T, n, 10) catch try self.addShapeIssue(path, "Input should be a valid integer", "int_type"),
+                else => try self.addShapeIssue(path, "Input should be a valid integer", "int_type"),
+            },
+            .float => switch (value) {
+                .integer, .float, .number_string => {},
+                else => try self.addShapeIssue(path, "Input should be a valid number", "float_type"),
+            },
+            .@"enum" => |info| {
+                if (@hasDecl(T, "jsonParse") or @hasDecl(T, "jsonParseFromValue")) return;
+                switch (value) {
+                    .string => |str| if (std.meta.stringToEnum(T, str) == null) try self.addShapeIssue(path, "Input should be one of the allowed values", "enum"),
+                    .integer => if (!info.is_exhaustive) {} else try self.addShapeIssue(path, "Input should be one of the allowed values", "enum"),
+                    else => try self.addShapeIssue(path, "Input should be one of the allowed values", "enum"),
+                }
+            },
+            .pointer => |ptr| {
+                if (ptr.size != .slice) return;
+                if (ptr.child == u8) {
+                    if (value != .string) try self.addShapeIssue(path, "Input should be a valid string", "string_type");
+                    return;
+                }
+                if (value != .array) return self.addShapeIssue(path, "Input should be a valid list", "list_type");
+                for (value.array.items, 0..) |item, idx| {
+                    var idx_buf: [20]u8 = undefined;
+                    const idx_str = try std.fmt.bufPrint(&idx_buf, "{d}", .{idx});
+                    const item_path = try self.jsonFieldPath(path, try self.arena.allocator().dupe(u8, idx_str));
+                    try self.validateJsonShape(ptr.child, item, item_path);
+                }
+            },
+            .@"struct" => |info| {
+                if (@hasDecl(T, "jsonParse") or @hasDecl(T, "jsonParseFromValue")) return;
+                if (info.is_tuple) return;
+                if (value != .object) return self.addShapeIssue(path, "Input should be a valid object", "model_type");
+                const object = value.object;
+                inline for (info.fields) |field| {
+                    const field_path = try self.jsonFieldPath(path, field.name);
+                    if (object.get(field.name)) |child| {
+                        try self.validateJsonShape(field.type, child, field_path);
+                    } else if (field.default_value_ptr == null and @typeInfo(field.type) != .optional) {
+                        try self.addShapeIssue(field_path, "Field required", "missing");
+                    }
+                }
+                if (@hasDecl(T, "zigmund_forbid_extra") and T.zigmund_forbid_extra) {
+                    var it = object.iterator();
+                    outer: while (it.next()) |entry| {
+                        inline for (info.fields) |field| {
+                            if (std.mem.eql(u8, entry.key_ptr.*, field.name)) continue :outer;
+                        }
+                        try self.addShapeIssue(try self.jsonFieldPath(path, entry.key_ptr.*), "Extra inputs are not permitted", "extra_forbidden");
+                    }
+                }
+            },
+            else => {},
+        }
     }
 
     pub fn formField(self: *Request, key: []const u8) !?[]const u8 {
@@ -1081,7 +1210,18 @@ pub const Request = struct {
         return error.ValidationFailed;
     }
 
+    /// Upper bound on multipart parts per request (form-field flooding guard).
+    pub const max_multipart_parts: usize = 1024;
+
     fn multipartPartsLeaky(self: *Request) ![]const MultipartPart {
+        // Parsed once per request; every form/file accessor reuses it.
+        if (self.multipart_cache) |cached| return cached;
+        const parts = try self.parseMultipartPartsLeaky();
+        self.multipart_cache = parts;
+        return parts;
+    }
+
+    fn parseMultipartPartsLeaky(self: *Request) ![]const MultipartPart {
         const boundary = self.multipartBoundary() orelse return error.MissingMultipartBoundary;
         const boundary_marker = try std.fmt.allocPrint(self.arena.allocator(), "--{s}", .{boundary});
         const part_delimiter = try std.fmt.allocPrint(self.arena.allocator(), "\r\n--{s}", .{boundary});
@@ -1104,6 +1244,7 @@ pub const Request = struct {
             const header_blob = self.body[cursor .. cursor + header_end_rel];
             cursor += header_end_rel + 4;
 
+            if (parts.items.len >= max_multipart_parts) return error.TooManyMultipartParts;
             var part = try parseMultipartHeaders(header_blob);
             const body_end_rel = std.mem.indexOf(u8, self.body[cursor..], part_delimiter) orelse return error.InvalidMultipartBody;
             part.data = self.body[cursor .. cursor + body_end_rel];

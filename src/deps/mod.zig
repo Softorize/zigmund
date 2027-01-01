@@ -16,6 +16,26 @@ pub const Dependant = struct {
     scopes: []const []const u8 = &.{},
 };
 
+/// Values the framework seeds into every request's dependency map. A user
+/// dependency registered under one of these names still runs (its result
+/// replaces the seeded value) instead of being short-circuited by it.
+pub const framework_seeded_names = [_][]const u8{
+    "client_ip",  "scheme",  "host",     "request_id", "correlation_id",
+    "trace_context", "tracestate", "baggage", "trace_id", "span_id",
+    "trace_flags", "parent_span_id", "traceparent_out",
+};
+
+fn isFrameworkSeeded(name: []const u8) bool {
+    for (framework_seeded_names) |seeded| {
+        if (std.mem.eql(u8, seeded, name)) return true;
+    }
+    return false;
+}
+
+/// Max depth for on-demand prerequisite resolution (guards against cycles
+/// between registered resolvers that are not declared on the route).
+const max_prerequisite_depth = 16;
+
 pub const RunError = error{
     MissingDependency,
     Unauthorized,
@@ -183,7 +203,12 @@ pub const Registry = struct {
             if (spec.use_cache) {
                 switch (spec.cache_scope) {
                     .request => {
-                        if (req.dependency(spec.name) != null) continue;
+                        if (req.dependency(spec.name) != null) {
+                            const shadowed_seed = isFrameworkSeeded(spec.name) and
+                                !req.isRegistryResolved(spec.name) and
+                                resolved_registry.lookupEntry(spec.name) != null;
+                            if (!shadowed_seed) continue;
+                        }
                     },
                     .app => {
                         const seeded_from_app_cache = resolved_registry.seedFromAppCache(req, spec.name) catch {
@@ -194,8 +219,11 @@ pub const Registry = struct {
                 }
             }
 
-            const has_prereqs = self.ensurePrerequisites(overrides, req, spec.depends_on) catch {
-                return error.DependencyExecutionFailed;
+            const has_prereqs = self.ensurePrerequisites(overrides, req, allocator, spec.depends_on, 0) catch |err| switch (err) {
+                error.Unauthorized => return error.Unauthorized,
+                error.InsufficientScope => return error.InsufficientScope,
+                error.DependencyCycleDetected => return error.DependencyCycleDetected,
+                else => return error.DependencyExecutionFailed,
             };
             if (!has_prereqs) {
                 if (spec.required) return error.MissingDependency;
@@ -217,6 +245,7 @@ pub const Registry = struct {
                 else => return error.DependencyExecutionFailed,
             };
 
+            req.markRegistryResolved(spec.name) catch return error.DependencyExecutionFailed;
             if (maybe_value) |value| {
                 req.setDependencyValue(spec.name, value) catch return error.DependencyExecutionFailed;
                 if (entry.cleanup) |cleanup| {
@@ -238,16 +267,28 @@ pub const Registry = struct {
         }
     }
 
+    /// Makes sure every name in `depends_on` has a value. Prerequisites that
+    /// are not declared on the route are resolved on demand from the registry
+    /// (their resolvers may read further dependencies themselves).
     fn ensurePrerequisites(
         self: *Registry,
         overrides: ?*Registry,
         req: *Request,
+        allocator: std.mem.Allocator,
         depends_on: []const []const u8,
+        depth: usize,
     ) !bool {
         for (depends_on) |name| {
             if (req.dependency(name) != null) continue;
-            if (try registryForName(self, overrides, name).seedFromAppCache(req, name)) continue;
-            return false;
+            const registry = registryForName(self, overrides, name);
+            if (try registry.seedFromAppCache(req, name)) continue;
+            if (depth >= max_prerequisite_depth) return error.DependencyCycleDetected;
+            const entry = registry.lookupEntry(name) orelse return false;
+            const maybe_value = try entry.resolver(req, allocator);
+            try req.markRegistryResolved(name);
+            const value = maybe_value orelse return false;
+            try req.setDependencyValue(name, value);
+            if (entry.cleanup) |cleanup| try req.registerDependencyCleanup(name, value, cleanup);
         }
         return true;
     }

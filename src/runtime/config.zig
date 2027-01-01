@@ -17,7 +17,10 @@ pub const TlsConfig = struct {
     alpn: []const []const u8 = &.{"http/1.1"},
     min_version: TlsProtocolVersion = .tls_1_2,
     max_version: ?TlsProtocolVersion = null,
+    /// TLS <= 1.2 cipher list (OpenSSL syntax).
     cipher_list: ?[]const u8 = null,
+    /// TLS 1.3 ciphersuites (e.g. "TLS_AES_256_GCM_SHA384:TLS_CHACHA20_POLY1305_SHA256").
+    ciphersuites: ?[]const u8 = null,
     client_auth: TlsClientAuth = .none,
     client_ca_pem_path: ?[]const u8 = null,
 };
