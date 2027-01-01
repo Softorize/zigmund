@@ -1,4 +1,5 @@
 const std = @import("std");
+const zio = @import("../runtime/io.zig");
 const types = @import("types.zig");
 const router_mod = @import("router.zig");
 const runtime = @import("../runtime/mod.zig");
@@ -48,7 +49,7 @@ pub const App = struct {
     openapi_cache: ?[]u8 = null,
     docs_cache: ?[]u8 = null,
     redoc_cache: ?[]u8 = null,
-    cache_mutex: std.Thread.Mutex = .{},
+    cache_mutex: zio.Mutex = .{},
     health_checks: std.ArrayListUnmanaged(health_mod.HealthCheckEntry) = .empty,
     health_endpoints_enabled: bool = false,
 
@@ -535,6 +536,9 @@ pub const App = struct {
         self.emitStartupConfigAudit(cfg);
         try self.runStartupLifecycle();
 
+        const signals_registered = cfg.install_signal_handlers and runtime.signals.register(&self.shutdown_requested);
+        defer if (signals_registered) runtime.signals.unregister(&self.shutdown_requested);
+
         defer {
             self.runShutdownLifecycle() catch |err| {
                 std.log.err("shutdown hook failed: {s}", .{@errorName(err)});
@@ -638,7 +642,12 @@ pub const App = struct {
         defer req.runBackgroundTasks() catch |err| {
             std.log.warn("background task failed: {s}", .{@errorName(err)});
         };
-        return self.dispatchWithPipeline(&req);
+        var response = try self.dispatchWithPipeline(&req);
+        // The request (and everything borrowed from it: headers, params,
+        // parsed body) is freed when this function returns, so detach the
+        // response body from request-owned memory.
+        try detachResponseBody(self.allocator, &response);
+        return response;
     }
 
     pub fn dispatchSyntheticWithHeaders(
@@ -653,13 +662,26 @@ pub const App = struct {
         defer req.runBackgroundTasks() catch |err| {
             std.log.warn("background task failed: {s}", .{@errorName(err)});
         };
-        return self.dispatchWithPipeline(&req);
+        var response = try self.dispatchWithPipeline(&req);
+        // The request (and everything borrowed from it: headers, params,
+        // parsed body) is freed when this function returns, so detach the
+        // response body from request-owned memory.
+        try detachResponseBody(self.allocator, &response);
+        return response;
+    }
+
+    fn detachResponseBody(allocator: std.mem.Allocator, response: *Response) !void {
+        if (response.stream != null) return response.bufferStream(allocator);
+        if (response.owned_body != null or response.body.len == 0) return;
+        const copy = try allocator.dupe(u8, response.body);
+        response.body = copy;
+        response.owned_body = copy;
     }
 
     fn dispatchTrampoline(
         ctx: *anyopaque,
         raw_request: *std.http.Server.Request,
-        peer_address: std.net.Address,
+        peer_address: std.Io.net.IpAddress,
         socket_fd: std.posix.fd_t,
     ) anyerror!void {
         const self: *App = @ptrCast(@alignCast(ctx));
@@ -674,7 +696,7 @@ pub const App = struct {
     fn handleRawRequest(
         self: *App,
         raw_request: *std.http.Server.Request,
-        peer_address: std.net.Address,
+        peer_address: std.Io.net.IpAddress,
         socket_fd: std.posix.fd_t,
     ) !void {
         const route_guardrails = self.resolveHttpRouteGuardrails(raw_request.head.method, raw_request.head.target);
@@ -723,6 +745,17 @@ pub const App = struct {
             error.BodyReadTimeout => {
                 try raw_request.respond("request body read timeout", .{
                     .status = .request_timeout,
+                    .keep_alive = false,
+                    .extra_headers = &.{
+                        .{ .name = "content-type", .value = "text/plain; charset=utf-8" },
+                    },
+                });
+                return;
+            },
+            // Client errors in the request line must not surface as 500s.
+            error.InvalidPercentEncoding => {
+                try raw_request.respond("malformed request target", .{
+                    .status = .bad_request,
                     .extra_headers = &.{
                         .{ .name = "content-type", .value = "text/plain; charset=utf-8" },
                     },
@@ -758,6 +791,24 @@ pub const App = struct {
                     std.log.err("dependency cleanup failed: {s}", .{@errorName(err)});
                 };
 
+                // Upgrades go through request middleware too (trusted host,
+                // rate limiting, auth middleware, ...). A rejection is sent as
+                // a normal HTTP response instead of upgrading.
+                self.runRequestMiddleware(&req) catch |err| {
+                    var mw_response = auth_response.middlewareErrorToResponse(self.allocator, err);
+                    self.runResponseMiddlewareBestEffort(&req, &mw_response);
+                    defer mw_response.deinit(self.allocator);
+                    try dispatch_helpers.sendResponse(raw_request, self.allocator, &mw_response);
+                    return;
+                };
+                if (req.takeEarlyResponse()) |early| {
+                    var early_response = early;
+                    self.runResponseMiddlewareBestEffort(&req, &early_response);
+                    defer early_response.deinit(self.allocator);
+                    try dispatch_helpers.sendResponse(raw_request, self.allocator, &early_response);
+                    return;
+                }
+
                 const runtime_ws_deps = try self.buildRuntimeDependencies(
                     ws_route.options.dependencies,
                     ws_route.injected_dependencies,
@@ -785,7 +836,7 @@ pub const App = struct {
                     return;
                 };
 
-                if (!dispatch_helpers.isWebSocketOriginAllowed(req.header("origin"), ws_route.options.allowed_origins)) {
+                if (!dispatch_helpers.isWebSocketOriginAllowedForHost(req.header("origin"), req.header("host"), ws_route.options.allowed_origins)) {
                     self.emitAudit(.{
                         .category = "websocket",
                         .action = "origin_rejected",
@@ -850,6 +901,10 @@ pub const App = struct {
                     break :blk handshake_headers[0..1];
                 } else &.{};
 
+                // Upgraded connections are long-lived: drop HTTP body/write
+                // deadlines so idle sockets are governed by the WebSocket
+                // route's own idle/ping policy instead.
+                runtime.server.clearConnectionDeadlines(raw_request);
                 var ws = try raw_request.respondWebSocket(.{
                     .key = key,
                     .extra_headers = extra_headers,
@@ -935,20 +990,25 @@ pub const App = struct {
         }
         try self.ensureCorrelationId(req);
         self.ensureTraceContext(req);
-        const start_ns = std.time.nanoTimestamp();
+        const start_ns = zio.nanoTimestamp();
 
         self.runRequestMiddleware(req) catch |err| {
             var response = auth_response.middlewareErrorToResponse(self.allocator, err);
+            self.runResponseMiddlewareBestEffort(req, &response);
             self.finalizeResponse(req, &response, start_ns);
             return response;
         };
 
-        var response = self.dispatchCoreWithPrefix(req, null) catch |err| {
-            std.log.warn("dispatch failed: {s}", .{@errorName(err)});
-            var fallback = Response.text("internal server error").withStatus(.internal_server_error);
-            self.finalizeResponse(req, &fallback, start_ns);
-            return fallback;
-        };
+        var response = if (req.takeEarlyResponse()) |early|
+            early
+        else
+            self.dispatchCoreWithPrefix(req, null) catch |err| {
+                std.log.warn("dispatch failed: {s}", .{@errorName(err)});
+                var fallback = Response.text("internal server error").withStatus(.internal_server_error);
+                self.runResponseMiddlewareBestEffort(req, &fallback);
+                self.finalizeResponse(req, &fallback, start_ns);
+                return fallback;
+            };
         errdefer response.deinit(self.allocator);
 
         self.runResponseMiddleware(req, &response) catch |err| {
@@ -962,6 +1022,14 @@ pub const App = struct {
         return response;
     }
 
+    /// Runs response middleware on an error/fallback response so cross-cutting
+    /// headers (CORS, security headers, rate-limit headers) are still applied.
+    fn runResponseMiddlewareBestEffort(self: *App, req: *Request, response: *Response) void {
+        self.runResponseMiddleware(req, response) catch |err| {
+            std.log.warn("response middleware failed on fallback response: {s}", .{@errorName(err)});
+        };
+    }
+
     fn dispatchNestedWithinParent(self: *App, req: *Request, public_prefix: ?[]const u8) !Response {
         self.prepareRequestContext(req) catch |err| {
             return auth_response.middlewareErrorToResponse(self.allocator, err);
@@ -971,7 +1039,10 @@ pub const App = struct {
             return auth_response.middlewareErrorToResponse(self.allocator, err);
         };
 
-        var response = try self.dispatchCoreWithPrefix(req, public_prefix);
+        var response = if (req.takeEarlyResponse()) |early|
+            early
+        else
+            try self.dispatchCoreWithPrefix(req, public_prefix);
         errdefer response.deinit(self.allocator);
 
         self.runResponseMiddleware(req, &response) catch |err| {
@@ -1049,6 +1120,11 @@ pub const App = struct {
                 };
             }
             if (std.mem.eql(u8, req.path, "/health/ready")) {
+                if (self.isShutdownRequested()) {
+                    // Draining: tell load balancers to stop routing here.
+                    return (try Response.json(self.allocator, .{ .status = "draining" }))
+                        .withStatus(.service_unavailable);
+                }
                 const result = try health_mod.readyResponse(self.allocator, self.health_checks.items);
                 return .{
                     .status = result.status,
@@ -1148,6 +1224,30 @@ pub const App = struct {
             if (try self.redirectSlashResponse(req, original_path, public_prefix)) |response| {
                 return response;
             }
+        }
+
+        // Path exists under other methods: 405 + Allow (or an automatic
+        // OPTIONS answer), instead of a misleading 404.
+        const allowed = try self.router.allowedMethods(req);
+        if (allowed.count() != 0) {
+            var allow_buf: [128]u8 = undefined;
+            var allow_len: usize = 0;
+            var it = allowed.iterator();
+            while (it.next()) |method| {
+                const name = @tagName(method);
+                if (allow_len != 0) {
+                    @memcpy(allow_buf[allow_len .. allow_len + 2], ", ");
+                    allow_len += 2;
+                }
+                @memcpy(allow_buf[allow_len .. allow_len + name.len], name);
+                allow_len += name.len;
+            }
+            var response = if (req.method == .OPTIONS)
+                Response.text("").withStatus(.no_content)
+            else
+                Response.text("method not allowed").withStatus(.method_not_allowed);
+            try response.setHeader(self.allocator, "allow", allow_buf[0..allow_len]);
+            return response;
         }
 
         return Response.text("not found").withStatus(.not_found);
@@ -1429,6 +1529,11 @@ pub const App = struct {
     }
 
     pub fn prepareRequestContext(self: *App, req: *Request) !void {
+        // Idempotent: the runtime prepares the context before routing, and the
+        // dispatch pipeline (also used by TestClient) must not re-run the
+        // request customizer.
+        if (req.context_prepared_by == @as(*const anyopaque, @ptrCast(self))) return;
+        req.context_prepared_by = @ptrCast(self);
         req.attachAppState(&self.state);
         req.attachDependencyOverrideLookup(@ptrCast(&self.dependency_overrides), dependencyOverrideLookup);
         if (self.request_customizer) |customizer| {
@@ -1455,11 +1560,12 @@ pub const App = struct {
         for (self.middleware.items) |entry| {
             if (entry.request_hook_with_context) |hook| {
                 try hook(req, self.allocator, entry.context);
-                continue;
-            }
-            if (entry.request_hook) |hook| {
+            } else if (entry.request_hook) |hook| {
                 try hook(req, self.allocator);
             }
+            // A middleware answered the request: later request hooks and the
+            // route handler are skipped.
+            if (req.early_response != null) return;
         }
     }
 
@@ -1502,11 +1608,22 @@ pub const App = struct {
         return ret == void;
     }
 
+    /// Client-supplied request/correlation IDs are echoed into headers and
+    /// logs, so only accept short IDs made of URL-safe characters.
+    fn isSafeTraceId(value: []const u8) bool {
+        if (value.len == 0 or value.len > 128) return false;
+        for (value) |c| switch (c) {
+            'a'...'z', 'A'...'Z', '0'...'9', '-', '_', '.', ':', '/', '+', '=' => {},
+            else => return false,
+        };
+        return true;
+    }
+
     fn ensureRequestId(self: *App, req: *Request) !void {
         const request_id_header = self.requestIdHeaderName();
         if (req.requestId() == null) {
             if (req.header(request_id_header)) |incoming| {
-                if (incoming.len != 0) {
+                if (isSafeTraceId(incoming)) {
                     req.setRequestIdBorrowed(incoming);
                 }
             }
@@ -1544,7 +1661,7 @@ pub const App = struct {
         const correlation_header = self.correlationIdHeaderName();
         if (req.correlationId() == null) {
             if (req.header(correlation_header)) |incoming| {
-                if (incoming.len != 0) {
+                if (isSafeTraceId(incoming)) {
                     req.setCorrelationIdBorrowed(incoming);
                 }
             }
@@ -1574,6 +1691,41 @@ pub const App = struct {
     }
 
     fn ensureTraceContext(self: *App, req: *Request) void {
+        self.ensureTraceContextInner(req);
+        self.startServerSpan(req) catch |err| {
+            std.log.warn("failed to start server span: {s}", .{@errorName(err)});
+        };
+    }
+
+    /// W3C Trace Context server span: continues an incoming trace (the caller's
+    /// span becomes `parent_span_id`) or starts a new one, always with a fresh
+    /// span id for this server. Exposes `traceparent_out` for propagation to
+    /// downstream calls.
+    fn startServerSpan(self: *App, req: *Request) !void {
+        _ = self;
+        var trace_hex: [32]u8 = undefined;
+        var flags: []const u8 = "01";
+        if (req.dependency("trace_id")) |incoming_trace| {
+            @memcpy(&trace_hex, incoming_trace[0..32]);
+            if (req.dependency("span_id")) |parent| try req.setDependencyValue("parent_span_id", parent);
+            flags = req.dependency("trace_flags") orelse "01";
+        } else {
+            var trace_bytes: [16]u8 = undefined;
+            zio.randomBytes(&trace_bytes);
+            trace_hex = std.fmt.bytesToHex(trace_bytes, .lower);
+            try req.setDependencyValue("trace_id", &trace_hex);
+        }
+        var span_bytes: [8]u8 = undefined;
+        zio.randomBytes(&span_bytes);
+        const span_hex = std.fmt.bytesToHex(span_bytes, .lower);
+        try req.setDependencyValue("span_id", &span_hex);
+
+        var out_buf: [55]u8 = undefined;
+        const traceparent_out = try std.fmt.bufPrint(&out_buf, "00-{s}-{s}-{s}", .{ &trace_hex, &span_hex, flags[0..@min(flags.len, 2)] });
+        try req.setDependencyValue("traceparent_out", traceparent_out);
+    }
+
+    fn ensureTraceContextInner(self: *App, req: *Request) void {
         const header_name = self.trace_context_header orelse "traceparent";
         const trace_context = req.header(header_name) orelse req.header("x-correlation-id") orelse return;
         if (trace_context.len == 0) return;
@@ -1672,6 +1824,13 @@ pub const App = struct {
             self.attachRequestIdHeader(req, response);
         }
         self.attachCorrelationIdHeader(req, response);
+        if (req.dependency("traceparent_out")) |traceparent| {
+            if (!response.hasHeader("traceresponse")) {
+                response.setHeader(self.allocator, "traceresponse", traceparent) catch |err| {
+                    std.log.warn("failed to set traceresponse header: {s}", .{@errorName(err)});
+                };
+            }
+        }
         const latency_us = observability.elapsedMicros(start_ns);
         self.emitTelemetry(req, response.status, latency_us);
         self.emitTrace(req, response.status, latency_us);
@@ -1817,7 +1976,7 @@ pub const App = struct {
         const path = observability.observabilityPath(req);
 
         if (collect_registry) {
-            self.metrics.observe(req.method, path, status, latency_us) catch |err| {
+            self.metrics.observe(req.method, observability.metricsPath(req), status, latency_us) catch |err| {
                 std.log.warn("metrics registry observe failed: {s}", .{@errorName(err)});
             };
         }
@@ -2139,7 +2298,7 @@ pub const App = struct {
             var challenge_buf: std.ArrayList(u8) = .empty;
             defer challenge_buf.deinit(self.allocator);
 
-            var writer = challenge_buf.writer(self.allocator);
+            var writer = zio.listWriter(&challenge_buf, self.allocator);
             writer.writeAll("Bearer error=\"insufficient_scope\"") catch {
                 response.setHeader(
                     self.allocator,
@@ -2502,10 +2661,16 @@ pub const App = struct {
             try std.fmt.allocPrint(self.allocator, "{s}/", .{original_public_path});
         defer if (!std.mem.endsWith(u8, original_public_path, "/")) self.allocator.free(alternate_public);
 
+        // Never emit a scheme-relative Location ("//evil.com"): browsers treat
+        // it as a cross-origin redirect. Collapse leading slashes to one.
+        var public_path = alternate_public;
+        while (public_path.len > 1 and public_path[0] == '/' and public_path[1] == '/') public_path = public_path[1..];
+        if (public_path.len > 0 and public_path[0] == '\\') return null;
+
         const location = if (req.query.len == 0)
-            alternate_public
+            public_path
         else
-            try std.fmt.allocPrint(self.allocator, "{s}?{s}", .{ alternate_public, req.query });
+            try std.fmt.allocPrint(self.allocator, "{s}?{s}", .{ public_path, req.query });
         defer if (req.query.len != 0) self.allocator.free(location);
 
         return try Response.redirect(self.allocator, location, .temporary_redirect);
@@ -2685,7 +2850,7 @@ test "access log remote address prefers trusted proxy client ip dependency" {
 
     var req = try Request.initSynthetic(std.testing.allocator, .GET, "/logs", "");
     defer req.deinit();
-    req.setPeerAddress(std.net.Address.initIp4(.{ 198, 51, 100, 44 }, 8080));
+    req.setPeerAddress(.{ .ip4 = .{ .bytes = .{ 198, 51, 100, 44 }, .port = 8080 } });
     try req.setDependencyValueBorrowed("zigmund.proxy.client_ip", "203.0.113.9");
     try req.setDependencyValueBorrowed("zigmund.proxy.proto", "https");
     try req.setDependencyValueBorrowed("zigmund.proxy.host", "api.example.com");

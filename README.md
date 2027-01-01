@@ -3,7 +3,7 @@
 **A high-performance, type-safe web framework for Zig -- inspired by FastAPI.**
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
-[![Zig 0.15.2](https://img.shields.io/badge/Zig-0.15.2-f7a41d.svg)](https://ziglang.org)
+[![Zig 0.16.0](https://img.shields.io/badge/Zig-0.16.0-f7a41d.svg)](https://ziglang.org)
 [![FastAPI Parity: 118/118](https://img.shields.io/badge/FastAPI_Parity-118%2F118-brightgreen.svg)](#project-status)
 
 Zigmund brings the developer experience of FastAPI to the Zig ecosystem: declarative parameter extraction, automatic OpenAPI generation, compile-time dependency injection, and a batteries-included middleware stack -- all with the performance and safety guarantees of native Zig.
@@ -23,7 +23,10 @@ Zigmund brings the developer experience of FastAPI to the Zig ecosystem: declara
 | **In-process TestClient** | Send requests directly to your app in tests -- no socket, no port, deterministic results |
 | **Response Model Filtering** | Shape outgoing JSON to match a declared response model, stripping internal fields automatically |
 | **Router Composition** | Mount sub-routers with prefix, tags, and shared dependencies -- build large APIs from small, testable pieces |
-| **Multi-worker TLS Serving** | Spawn multiple OS threads behind a single listener with native OpenSSL/TLS support |
+| **Concurrent `std.Io` Runtime** | One task per connection on Zig 0.16 `std.Io`, admission control, total header/body deadlines, graceful SIGTERM drain, native OpenSSL/TLS |
+| **Streaming & SSE** | Real chunked streaming responses, live Server-Sent Events, and streamed static files with bounded memory |
+| **Production Observability** | Prometheus histograms with bounded cardinality, W3C trace-context server spans, structured JSON access logs |
+| **Secure by Default** | Early-reject CSRF/rate-limit/trusted-host middleware, security-headers middleware (HSTS, CSP, nosniff), header-injection guards, Argon2id password hashing |
 
 ---
 
@@ -35,7 +38,7 @@ Add Zigmund as a dependency using the Zig package manager:
 zig fetch --save=zigmund https://github.com/Softorize/zigmund/archive/refs/heads/main.tar.gz
 ```
 
-Then wire it into your `build.zig`:
+Then wire it into your `build.zig` (Zigmund links libc, OpenSSL and zlib):
 
 ```zig
 const zigmund_dep = b.dependency("zigmund", .{
@@ -43,7 +46,13 @@ const zigmund_dep = b.dependency("zigmund", .{
     .optimize = optimize,
 });
 exe.root_module.addImport("zigmund", zigmund_dep.module("zigmund"));
+exe.root_module.link_libc = true;
+exe.root_module.linkSystemLibrary("ssl", .{});
+exe.root_module.linkSystemLibrary("crypto", .{});
+exe.root_module.linkSystemLibrary("z", .{});
 ```
+
+Requires **Zig 0.16.0** or later.
 
 ---
 
@@ -58,23 +67,21 @@ fn hello(req: *zigmund.Request, allocator: std.mem.Allocator) !zigmund.Response 
     return zigmund.Response.json(allocator, .{ .message = "Hello World" });
 }
 
-pub fn main() !void {
-    var gpa: std.heap.GeneralPurposeAllocator(.{}) = .init;
-    defer _ = gpa.deinit();
-
-    var app = try zigmund.App.init(gpa.allocator(), .{
+pub fn main(init: std.process.Init) !void {
+    var app = try zigmund.App.init(init.gpa, .{
         .title = "My API",
         .version = "0.1.0",
     });
     defer app.deinit();
 
     try app.get("/", hello, .{});
-    try app.serve(.{});
+    // `serve` (default), `routes`, `openapi`, `dev` ... against *your* app.
+    try zigmund.cli.run(init, &app);
 }
 ```
 
 ```bash
-zig build run -- serve
+zig build run -- serve --port 8000
 # => Listening on http://127.0.0.1:8000
 # => GET /          -> 200 {"message":"Hello World"}
 # => GET /docs      -> Swagger UI
@@ -171,9 +178,9 @@ fn chatHandler(
 
 Zigmund is built for production workloads where latency matters:
 
-- **Zero-allocation routing** -- route matching is resolved at compile time with no heap allocation on the hot path.
 - **Comptime handler analysis** -- parameter extraction, dependency graphs, and OpenAPI schemas are computed during compilation, not at request time.
-- **Multi-worker serving** -- spawn multiple OS threads behind a single listener to saturate all available cores.
+- **Concurrent connections** -- every connection is its own `std.Io` task, so slow or idle keep-alive clients never block others; `max_connections` bounds total concurrency.
+- **Bounded memory** -- streaming responses, streamed static files, capped metric series, session and rate-limit stores with TTL eviction.
 - **Native Zig execution** -- no garbage collector, no interpreter overhead. Handlers compile to tight machine code.
 
 ---
@@ -198,7 +205,7 @@ Zigmund ships with a built-in CLI for development and introspection:
 
 ```bash
 zig build run -- serve          # Start the production server
-zig build run -- dev            # Start with hot-reload for development
+zig build run -- dev            # Restart the server when sources change
 zig build run -- routes         # Print the route table
 zig build run -- openapi        # Dump the OpenAPI 3.1 JSON to stdout
 zig build run -- cloud          # Cloud deployment helpers
@@ -216,7 +223,7 @@ zig build check                 # Compile without running (type-check)
 
 ## Project Status
 
-**Production-ready.** Zigmund has achieved 118/118 FastAPI parity examples across 26 pull requests, covering:
+Zigmund targets Zig 0.16 and covers 118/118 FastAPI documentation topics with runnable examples (the parity gate checks that every example exists and is not a stub), including:
 
 - All parameter types (query, path, header, cookie, body, form, file)
 - Dependency injection with cleanup and scoping
@@ -228,6 +235,36 @@ zig build check                 # Compile without running (type-check)
 - In-process test client with cookie persistence and WebSocket sessions
 - Background tasks, content negotiation, API versioning, health checks
 - Structured validation errors and RFC 9457 Problem Details
+
+Known gaps: SQL and GraphQL integrations are thin adapters (bring your own driver/executor), HTTP/2 is not supported, and `dev` restarts the running binary rather than rebuilding it.
+
+---
+
+## Enterprise Features
+
+```zig
+// Secure defaults in a few lines
+try app.addMiddleware(zigmund.securityHeadersMw(alloc, .{ .content_security_policy = "default-src 'self'" }));
+try app.addMiddleware(zigmund.trustedHostMw(alloc, .{ .allowed_hosts = &.{"api.example.com"} }));
+try app.addMiddleware(zigmund.rateLimitMw(alloc, .{ .max_requests = 100, .window_seconds = 60 }));
+try app.addMiddleware(zigmund.csrfMw(.{}));
+
+// Passwords
+const stored = try zigmund.password.hash(alloc, plaintext, .{});
+try zigmund.password.verify(alloc, stored, attempt);
+
+// Live Server-Sent Events (chunked, flushed per event)
+return zigmund.Response.eventStreamLive(alloc, Ticker, ticker_ctx);
+```
+
+| Concern | What you get |
+|---|---|
+| Graceful shutdown | SIGINT/SIGTERM stop accepting, `/health/ready` returns 503, in-flight requests drain within `shutdown_grace_period_ms` |
+| DoS hardening | Total header/body deadlines, `max_connections` admission (503 + Retry-After), smuggling guard (CL+TE rejected), bounded stores |
+| Proxies | `Forwarded`/`X-Forwarded-*` ignored unless `trusted_proxy_headers`; right-most untrusted hop with `trusted_proxy_cidrs` |
+| Metrics | `zigmund_http_request_duration_seconds` histogram, route-template labels, `<unmatched>` bucket, series cap |
+| Tracing | W3C `traceparent` continued or started per request, server span id, `traceresponse` header, `traceparent_out` for downstream calls |
+| HTTP semantics | 405 + `Allow`, automatic HEAD and OPTIONS, percent-decoded path params, enum parameters |
 
 ---
 

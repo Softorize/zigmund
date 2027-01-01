@@ -10,9 +10,17 @@ pub const CorsOptions = struct {
     allow_credentials: bool = false,
     max_age: u32 = 86400,
 
+    /// With `allow_credentials`, a `*` entry never matches: credentialed CORS
+    /// requires an explicit origin allowlist (the Fetch spec forbids `*` with
+    /// credentials, and reflecting any origin would expose authenticated data
+    /// to every website).
     fn isOriginAllowed(self: CorsOptions, origin: []const u8) bool {
         for (self.allowed_origins) |allowed| {
-            if (std.mem.eql(u8, allowed, "*") or std.mem.eql(u8, allowed, origin)) return true;
+            if (std.mem.eql(u8, allowed, "*")) {
+                if (!self.allow_credentials) return true;
+                continue;
+            }
+            if (std.ascii.eqlIgnoreCase(allowed, origin)) return true;
         }
         return false;
     }
@@ -22,6 +30,14 @@ var global_options: CorsOptions = .{};
 
 pub fn configure(options: CorsOptions) void {
     global_options = options;
+    if (options.allow_credentials) {
+        for (options.allowed_origins) |allowed| {
+            if (std.mem.eql(u8, allowed, "*")) {
+                std.log.warn("cors: allowed_origins \"*\" is ignored when allow_credentials=true; list origins explicitly", .{});
+                break;
+            }
+        }
+    }
 }
 
 /// Request hook: handle OPTIONS preflight with 204 short-circuit.
@@ -37,8 +53,10 @@ pub fn requestHook(req: *Request, allocator: std.mem.Allocator) !void {
     if (req.method == .OPTIONS) {
         const request_method = req.header("access-control-request-method");
         if (request_method != null) {
-            // This is a preflight — mark for 204 response
+            // Preflight: answer 204 without running any route handler; the
+            // response hook adds the Allow-* headers.
             try req.setDependencyValue("_cors_preflight", "true");
+            req.respondEarly(Response.text("").withStatus(.no_content));
         }
     }
     _ = allocator;
@@ -50,6 +68,7 @@ pub fn responseHook(req: *Request, response: *Response, allocator: std.mem.Alloc
 
     // Add CORS headers
     if (global_options.allow_credentials) {
+        // Only reached for explicitly allowlisted origins (see isOriginAllowed).
         try response.setHeader(allocator, "Access-Control-Allow-Origin", origin);
         try response.setHeader(allocator, "Access-Control-Allow-Credentials", "true");
     } else {

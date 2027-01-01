@@ -7,6 +7,11 @@ var telemetry_last_latency_us: u64 = 0;
 var telemetry_last_path: ?[]u8 = null;
 var telemetry_last_request_id: ?[]u8 = null;
 var telemetry_last_trace_id: ?[]u8 = null;
+
+fn expectHexId(value: []const u8, len: usize) !void {
+    try std.testing.expectEqual(len, value.len);
+    for (value) |c| try std.testing.expect(std.ascii.isHex(c));
+}
 var telemetry_last_span_id: ?[]u8 = null;
 var trace_event_count: usize = 0;
 var trace_last_trace_context: ?[]u8 = null;
@@ -241,18 +246,18 @@ test "request id trace context telemetry access logs and metrics are propagated"
     try std.testing.expectEqualStrings("", trace_last_tracestate.?);
     try std.testing.expectEqualStrings("", trace_last_baggage.?);
     try std.testing.expectEqualStrings(generated_request_id, trace_last_request_id.?);
-    try std.testing.expectEqualStrings("", trace_last_trace_id.?);
-    try std.testing.expectEqualStrings("", trace_last_span_id.?);
+    try expectHexId(trace_last_trace_id.?, 32);
+    try expectHexId(trace_last_span_id.?, 16);
     try std.testing.expectEqual(@as(usize, 1), access_log_event_count);
     try std.testing.expectEqualStrings("", access_log_last_trace_context.?);
     try std.testing.expectEqualStrings("", access_log_last_tracestate.?);
     try std.testing.expectEqualStrings("", access_log_last_baggage.?);
-    try std.testing.expectEqualStrings("", access_log_last_trace_id.?);
-    try std.testing.expectEqualStrings("", access_log_last_span_id.?);
+    try expectHexId(access_log_last_trace_id.?, 32);
+    try expectHexId(access_log_last_span_id.?, 16);
     try std.testing.expectEqualStrings("", access_log_last_scheme.?);
     try std.testing.expectEqualStrings("", access_log_last_host.?);
-    try std.testing.expectEqualStrings("", telemetry_last_trace_id.?);
-    try std.testing.expectEqualStrings("", telemetry_last_span_id.?);
+    try expectHexId(telemetry_last_trace_id.?, 32);
+    try expectHexId(telemetry_last_span_id.?, 16);
     try std.testing.expectEqual(@as(usize, 2), metrics_event_count);
     try std.testing.expect(std.mem.eql(u8, metrics_last_name.?, "zigmund_http_request_latency_us"));
     try std.testing.expectEqualStrings("/observe", metrics_last_path.?);
@@ -274,21 +279,21 @@ test "request id trace context telemetry access logs and metrics are propagated"
     try std.testing.expect(std.mem.indexOf(u8, forwarded.body, "\"baggage\":\"\"") != null);
     try std.testing.expectEqual(@as(usize, 2), telemetry_event_count);
     try std.testing.expectEqualStrings("external-request-id-1", telemetry_last_request_id.?);
-    try std.testing.expectEqualStrings("", telemetry_last_trace_id.?);
-    try std.testing.expectEqualStrings("", telemetry_last_span_id.?);
+    try expectHexId(telemetry_last_trace_id.?, 32);
+    try expectHexId(telemetry_last_span_id.?, 16);
     try std.testing.expectEqual(@as(usize, 2), trace_event_count);
     try std.testing.expectEqualStrings("trace-123", trace_last_trace_context.?);
     try std.testing.expectEqualStrings("", trace_last_tracestate.?);
     try std.testing.expectEqualStrings("", trace_last_baggage.?);
     try std.testing.expectEqualStrings("external-request-id-1", trace_last_request_id.?);
-    try std.testing.expectEqualStrings("", trace_last_trace_id.?);
-    try std.testing.expectEqualStrings("", trace_last_span_id.?);
+    try expectHexId(trace_last_trace_id.?, 32);
+    try expectHexId(trace_last_span_id.?, 16);
     try std.testing.expectEqual(@as(usize, 2), access_log_event_count);
     try std.testing.expectEqualStrings("trace-123", access_log_last_trace_context.?);
     try std.testing.expectEqualStrings("", access_log_last_tracestate.?);
     try std.testing.expectEqualStrings("", access_log_last_baggage.?);
-    try std.testing.expectEqualStrings("", access_log_last_trace_id.?);
-    try std.testing.expectEqualStrings("", access_log_last_span_id.?);
+    try expectHexId(access_log_last_trace_id.?, 32);
+    try expectHexId(access_log_last_span_id.?, 16);
     try std.testing.expectEqualStrings("zigmund-test", access_log_last_user_agent.?);
     try std.testing.expectEqualStrings("", access_log_last_scheme.?);
     try std.testing.expectEqualStrings("api.internal.test", access_log_last_host.?);
@@ -388,17 +393,22 @@ test "traceparent context populates trace id and span id in dependencies and sin
     try std.testing.expect(std.mem.indexOf(u8, res.body, "\"tracestate\":\"rojo=00f067aa0ba902b7,congo=t61rcWkgMzE\"") != null);
     try std.testing.expect(std.mem.indexOf(u8, res.body, "\"baggage\":\"user.id=42,tenant=acme\"") != null);
     try std.testing.expect(std.mem.indexOf(u8, res.body, "\"trace_id\":\"4bf92f3577b34da6a3ce929d0e0e4736\"") != null);
-    try std.testing.expect(std.mem.indexOf(u8, res.body, "\"span_id\":\"00f067aa0ba902b7\"") != null);
+    // W3C: the server creates its own span; the caller's span is the parent.
+    try std.testing.expect(std.mem.indexOf(u8, res.body, "\"span_id\":\"00f067aa0ba902b7\"") == null);
+    try std.testing.expect(std.mem.indexOf(u8, res.header("traceresponse").?, "00-4bf92f3577b34da6a3ce929d0e0e4736-") != null);
     try std.testing.expectEqualStrings("rojo=00f067aa0ba902b7,congo=t61rcWkgMzE", trace_last_tracestate.?);
     try std.testing.expectEqualStrings("user.id=42,tenant=acme", trace_last_baggage.?);
     try std.testing.expectEqualStrings("rojo=00f067aa0ba902b7,congo=t61rcWkgMzE", access_log_last_tracestate.?);
     try std.testing.expectEqualStrings("user.id=42,tenant=acme", access_log_last_baggage.?);
     try std.testing.expectEqualStrings("4bf92f3577b34da6a3ce929d0e0e4736", telemetry_last_trace_id.?);
-    try std.testing.expectEqualStrings("00f067aa0ba902b7", telemetry_last_span_id.?);
+    try expectHexId(telemetry_last_span_id.?, 16);
+    try std.testing.expect(!std.mem.eql(u8, "00f067aa0ba902b7", telemetry_last_span_id.?));
     try std.testing.expectEqualStrings("4bf92f3577b34da6a3ce929d0e0e4736", trace_last_trace_id.?);
-    try std.testing.expectEqualStrings("00f067aa0ba902b7", trace_last_span_id.?);
+    try expectHexId(trace_last_span_id.?, 16);
+    try std.testing.expect(!std.mem.eql(u8, "00f067aa0ba902b7", trace_last_span_id.?));
     try std.testing.expectEqualStrings("4bf92f3577b34da6a3ce929d0e0e4736", access_log_last_trace_id.?);
-    try std.testing.expectEqualStrings("00f067aa0ba902b7", access_log_last_span_id.?);
+    try expectHexId(access_log_last_span_id.?, 16);
+    try std.testing.expect(!std.mem.eql(u8, "00f067aa0ba902b7", access_log_last_span_id.?));
 }
 
 test "audit sink receives auth failure events" {

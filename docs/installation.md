@@ -6,7 +6,7 @@ This guide walks you through installing Zig, adding Zigmund to your project, and
 
 ## Prerequisites
 
-- **Zig 0.15.2 or later** -- Download from [ziglang.org/download](https://ziglang.org/download/)
+- **Zig 0.16.0 or later** -- Download from [ziglang.org/download](https://ziglang.org/download/)
 - **OpenSSL development libraries** -- Required for TLS support
   - macOS: `brew install openssl`
   - Ubuntu/Debian: `apt install libssl-dev`
@@ -17,7 +17,7 @@ Verify your Zig installation:
 
 ```bash
 zig version
-# Should print 0.15.2 or later
+# Should print 0.16.0 or later
 ```
 
 ---

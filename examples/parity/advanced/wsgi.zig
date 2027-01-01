@@ -5,7 +5,7 @@ const source_page = "advanced/wsgi/";
 
 /// Zig uses a native HTTP server — there is no WSGI/ASGI adapter layer.
 /// zigmund.App is configured directly with AppConfig and runs via
-/// app.listen(). This example shows how the Zig equivalent works:
+/// app.serve(). This example shows how the Zig equivalent works:
 /// create the app, register routes, and start listening.
 
 fn serverInfo(_: *zigmund.Request, allocator: std.mem.Allocator) !zigmund.Response {
@@ -14,7 +14,7 @@ fn serverInfo(_: *zigmund.Request, allocator: std.mem.Allocator) !zigmund.Respon
         .runtime = "native Zig HTTP server",
         .protocol = "HTTP/1.1",
         .wsgi_equivalent = "not applicable — Zig runs natively",
-        .message = "zigmund.App runs directly without WSGI/ASGI; configure with AppConfig and call app.listen()",
+        .message = "zigmund.App runs directly without WSGI/ASGI; configure with AppConfig and call app.serve()",
     });
 }
 

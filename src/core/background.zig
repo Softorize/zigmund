@@ -23,9 +23,16 @@ pub const BackgroundTasks = struct {
         try self.tasks.append(self.allocator, .{ .run = run, .ctx = ctx });
     }
 
+    /// Runs every task even if some fail (one failing task must not drop the
+    /// rest); returns the first error after all tasks ran.
     pub fn runAll(self: *BackgroundTasks) !void {
+        var first_error: ?anyerror = null;
         for (self.tasks.items) |task| {
-            try task.run(task.ctx);
+            task.run(task.ctx) catch |err| {
+                std.log.warn("background task failed: {s}", .{@errorName(err)});
+                if (first_error == null) first_error = err;
+            };
         }
+        if (first_error) |err| return err;
     }
 };

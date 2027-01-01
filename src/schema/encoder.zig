@@ -57,10 +57,10 @@ pub fn jsonableEncode(allocator: std.mem.Allocator, value: anytype) !std.json.Va
 
     // Handle structs
     if (@typeInfo(T) == .@"struct") {
-        var obj = std.json.ObjectMap.init(allocator);
+        var obj: std.json.ObjectMap = .empty;
         inline for (std.meta.fields(T)) |field| {
             const fv = @field(value, field.name);
-            try obj.put(field.name, try jsonableEncode(allocator, fv));
+            try obj.put(allocator, field.name, try jsonableEncode(allocator, fv));
         }
         return .{ .object = obj };
     }
@@ -153,7 +153,7 @@ test "encode struct" {
         .age = 30,
         .active = true,
     });
-    defer val.object.deinit();
+    defer val.object.deinit(std.testing.allocator);
 
     try std.testing.expectEqualStrings("alice", val.object.get("name").?.string);
     try std.testing.expectEqual(@as(i64, 30), val.object.get("age").?.integer);
@@ -175,8 +175,8 @@ test "encode nested struct" {
         .label = "test",
     });
     defer {
-        val.object.get("inner").?.object.deinit();
-        val.object.deinit();
+        val.object.getPtr("inner").?.object.deinit(std.testing.allocator);
+        val.object.deinit(std.testing.allocator);
     }
 
     const inner_obj = val.object.get("inner").?.object;
@@ -193,7 +193,7 @@ test "encode struct with optional fields" {
         .required = "yes",
         .maybe = null,
     });
-    defer val.object.deinit();
+    defer val.object.deinit(std.testing.allocator);
 
     try std.testing.expectEqualStrings("yes", val.object.get("required").?.string);
     try std.testing.expectEqual(std.json.Value.null, val.object.get("maybe").?);

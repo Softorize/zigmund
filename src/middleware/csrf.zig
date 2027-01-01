@@ -1,4 +1,5 @@
 const std = @import("std");
+const zio = @import("../runtime/io.zig");
 const Request = @import("../http/request.zig").Request;
 const Response = @import("../http/response.zig").Response;
 
@@ -36,7 +37,7 @@ fn isSafeMethod(method: std.http.Method) bool {
 
 fn generateToken(allocator: std.mem.Allocator) ![]u8 {
     var bytes: [32]u8 = undefined;
-    std.crypto.random.bytes(&bytes);
+    zio.randomBytes(&bytes);
     const hex = std.fmt.bytesToHex(bytes, .lower);
     return try allocator.dupe(u8, &hex);
 }
@@ -66,21 +67,44 @@ pub fn requestHook(req: *Request, allocator: std.mem.Allocator) !void {
 
     // For state-changing methods, validate the token
     const expected_token = cookie_token orelse {
-        try req.setDependencyValue("_csrf_rejected", "true");
+        try reject(req, allocator);
         return;
     };
 
-    // Check header first, then form field
+    // Header first, then an urlencoded/multipart form field. Tokens are never
+    // read from the query string (they would leak via logs and Referer).
     const submitted_token = req.header(global_options.header_name) orelse
-        req.queryParam(global_options.field_name) orelse
+        formFieldToken(req) orelse
         {
-            try req.setDependencyValue("_csrf_rejected", "true");
+            try reject(req, allocator);
             return;
         };
 
-    if (!std.mem.eql(u8, expected_token, submitted_token)) {
-        try req.setDependencyValue("_csrf_rejected", "true");
+    if (!constantTimeEql(expected_token, submitted_token)) {
+        try reject(req, allocator);
     }
+}
+
+fn formFieldToken(req: *Request) ?[]const u8 {
+    const content_type = req.header("content-type") orelse return null;
+    if (std.mem.indexOf(u8, content_type, "application/x-www-form-urlencoded") == null and
+        std.mem.indexOf(u8, content_type, "multipart/form-data") == null) return null;
+    return req.formField(global_options.field_name) catch null;
+}
+
+fn constantTimeEql(a: []const u8, b: []const u8) bool {
+    if (a.len != b.len) return false;
+    var diff: u8 = 0;
+    for (a, b) |x, y| diff |= x ^ y;
+    return diff == 0;
+}
+
+fn reject(req: *Request, allocator: std.mem.Allocator) !void {
+    try req.setDependencyValue("_csrf_rejected", "true");
+    var response = Response.text("{\"detail\":\"CSRF token missing or invalid\"}").withStatus(.forbidden);
+    response.content_type = "application/json";
+    _ = allocator;
+    req.respondEarly(response);
 }
 
 /// Response hook: set CSRF cookie and reject if validation failed.
@@ -108,12 +132,7 @@ pub fn responseHook(req: *Request, response: *Response, allocator: std.mem.Alloc
         try response.setHeader(allocator, "Set-Cookie", cookie);
     }
 
-    // Reject if CSRF validation failed
-    if (req.dependency("_csrf_rejected")) |_| {
-        response.status = .forbidden;
-        response.body = "{\"detail\":\"CSRF token missing or invalid\"}";
-        response.content_type = "application/json";
-    }
+    // Rejections are answered before the handler runs (see `reject`).
 }
 
 fn extractCookieValue(cookies: []const u8, name: []const u8) ?[]const u8 {

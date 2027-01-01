@@ -61,13 +61,13 @@ test "typed handler argument injection" {
 
 fn richScalarHandler(
     next: zigmund.Query(std.Uri, .{ .alias = "next" }),
-    ip: zigmund.Query(std.net.Ip4Address, .{ .alias = "ip" }),
+    ip: zigmund.Query(std.Io.net.Ip4Address, .{ .alias = "ip" }),
     allocator: std.mem.Allocator,
 ) !zigmund.Response {
-    var host_buf: [64]u8 = undefined;
+    var host_buf: [std.Io.net.HostName.max_len]u8 = undefined;
     var ip_buf: [64]u8 = undefined;
     return zigmund.Response.json(allocator, .{
-        .host = try next.value.?.getHost(&host_buf),
+        .host = (try next.value.?.getHost(&host_buf)).bytes,
         .ip = try std.fmt.bufPrint(&ip_buf, "{f}", .{ip.value.?}),
     });
 }

@@ -88,7 +88,7 @@ test "jsonLines single item produces one line" {
     try std.testing.expectEqual(@as(usize, 1), newline_count);
 
     // Parse the single line
-    const line = std.mem.trimRight(u8, res.body, "\n");
+    const line = std.mem.trimEnd(u8, res.body, "\n");
     const parsed = try std.json.parseFromSlice(Metric, std.testing.allocator, line, .{});
     defer parsed.deinit();
     try std.testing.expectEqualStrings("gravity", parsed.value.label);

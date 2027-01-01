@@ -1,4 +1,5 @@
 const std = @import("std");
+const zio = @import("../runtime/io.zig");
 
 pub const Response = struct {
     pub const CookieSameSite = enum {
@@ -22,7 +23,9 @@ pub const Response = struct {
         expires: ?[]const u8 = null,
         secure: bool = false,
         http_only: bool = true,
-        same_site: ?CookieSameSite = null,
+        /// Lax by default (matches modern browser defaults and blocks most
+        /// cross-site request forgery); set `.none` only together with `secure`.
+        same_site: ?CookieSameSite = .lax,
     };
 
     pub const ServerSentEvent = struct {
@@ -51,8 +54,20 @@ pub const Response = struct {
         events: []const ServerSentEvent,
     };
 
+    /// Incrementally produced body (chunked transfer encoding). When set,
+    /// `body` is ignored by the runtime. See `streaming` / `eventStreamLive`.
+    pub const BodyStream = struct {
+        context: ?*anyopaque = null,
+        /// Writes the body. Call `w.flush()` to push data to the client
+        /// immediately (e.g. after each SSE event).
+        write_fn: *const fn (context: ?*anyopaque, w: *std.Io.Writer) anyerror!void,
+        /// Frees `context` (called from `Response.deinit`).
+        deinit_fn: ?*const fn (context: ?*anyopaque, allocator: std.mem.Allocator) void = null,
+    };
+
     status: std.http.Status = .ok,
     body: []const u8 = "",
+    stream: ?BodyStream = null,
     content_type: []const u8 = "text/plain; charset=utf-8",
     headers: std.ArrayListUnmanaged(std.http.Header) = .empty,
     owned_body: ?[]u8 = null,
@@ -102,13 +117,38 @@ pub const Response = struct {
         path: []const u8,
         content_type: ?[]const u8,
     ) !Response {
-        const payload = try std.fs.cwd().readFileAlloc(allocator, path, 64 * 1024 * 1024);
+        const payload = try zio.readFileAlloc(allocator, path, 64 * 1024 * 1024);
         return .{
             .status = .ok,
             .body = payload,
             .content_type = content_type orelse guessContentType(path),
             .owned_body = payload,
         };
+    }
+
+    /// Stream a file from disk in 64 KiB chunks (bounded memory regardless of
+    /// file size). The file is opened when the body is written.
+    pub fn fileStream(allocator: std.mem.Allocator, path: []const u8, content_type: ?[]const u8) !Response {
+        const FileBody = struct {
+            path: []u8,
+
+            pub fn write(self: *@This(), w: *std.Io.Writer) !void {
+                const io = zio.get();
+                var file = try std.Io.Dir.cwd().openFile(io, self.path, .{});
+                defer file.close(io);
+                var buf: [64 * 1024]u8 = undefined;
+                var reader = file.reader(io, &buf);
+                _ = try reader.interface.streamRemaining(w);
+            }
+
+            pub fn deinit(self: *@This(), alloc: std.mem.Allocator) void {
+                alloc.free(self.path);
+            }
+        };
+        const ctx = try allocator.create(FileBody);
+        errdefer allocator.destroy(ctx);
+        ctx.* = .{ .path = try allocator.dupe(u8, path) };
+        return streaming(FileBody, ctx, content_type orelse guessContentType(path));
     }
 
     /// Create a JSON Lines (NDJSON) response.
@@ -118,7 +158,7 @@ pub const Response = struct {
         var out: std.ArrayList(u8) = .empty;
         errdefer out.deinit(allocator);
 
-        var writer = out.writer(allocator);
+        var writer = zio.listWriter(&out, allocator);
         for (items) |item| {
             try writer.print("{f}", .{std.json.fmt(item, .{})});
             try writer.writeByte('\n');
@@ -140,7 +180,7 @@ pub const Response = struct {
         var out: std.ArrayList(u8) = .empty;
         errdefer out.deinit(allocator);
 
-        var writer = out.writer(allocator);
+        var writer = zio.listWriter(&out, allocator);
         for (lines) |line| {
             try writer.writeAll(line);
             try writer.writeByte('\n');
@@ -176,6 +216,78 @@ pub const Response = struct {
         };
     }
 
+    /// A response whose body is produced while it is being sent, with bounded
+    /// memory. `Context` is heap-allocated by the caller with `allocator`
+    /// (or null) and is destroyed via `Context.deinit(allocator)` if present.
+    ///
+    /// ```zig
+    /// const Ticker = struct {
+    ///     n: u32,
+    ///     pub fn write(self: *@This(), w: *std.Io.Writer) !void {
+    ///         var i: u32 = 0;
+    ///         while (i < self.n) : (i += 1) {
+    ///             try zigmund.Response.writeSseEvent(w, .{ .data = "tick" });
+    ///             try w.flush();
+    ///         }
+    ///     }
+    /// };
+    /// const ctx = try allocator.create(Ticker);
+    /// ctx.* = .{ .n = 3 };
+    /// return zigmund.Response.streaming(Ticker, ctx, "text/event-stream");
+    /// ```
+    pub fn streaming(comptime Context: type, context: *Context, content_type: []const u8) Response {
+        const Adapter = struct {
+            fn write(ctx: ?*anyopaque, w: *std.Io.Writer) anyerror!void {
+                const typed: *Context = @ptrCast(@alignCast(ctx.?));
+                return typed.write(w);
+            }
+            fn deinit(ctx: ?*anyopaque, allocator: std.mem.Allocator) void {
+                const typed: *Context = @ptrCast(@alignCast(ctx.?));
+                if (@hasDecl(Context, "deinit")) typed.deinit(allocator);
+                allocator.destroy(typed);
+            }
+        };
+        return .{
+            .status = .ok,
+            .content_type = content_type,
+            .stream = .{ .context = context, .write_fn = Adapter.write, .deinit_fn = Adapter.deinit },
+        };
+    }
+
+    /// Server-Sent Events stream. Sets `cache-control: no-cache` and disables
+    /// proxy buffering (`x-accel-buffering: no`).
+    pub fn eventStreamLive(allocator: std.mem.Allocator, comptime Context: type, context: *Context) !Response {
+        var response = streaming(Context, context, "text/event-stream; charset=utf-8");
+        errdefer response.deinit(allocator);
+        try response.setHeader(allocator, "cache-control", "no-cache");
+        try response.setHeader(allocator, "x-accel-buffering", "no");
+        return response;
+    }
+
+    /// Writes one SSE event frame (`id:`, `event:`, `retry:`, `data:` lines).
+    pub fn writeSseEvent(w: *std.Io.Writer, event: ServerSentEvent) !void {
+        if (event.id) |value| try w.print("id: {s}\n", .{value});
+        if (event.event) |value| try w.print("event: {s}\n", .{value});
+        if (event.retry_ms) |value| try w.print("retry: {d}\n", .{value});
+        try writeSseDataLines(w, event.data);
+        try w.writeByte('\n');
+    }
+
+    /// Materialize a streaming body into `body` (used by TestClient and by
+    /// middleware that needs the full payload).
+    pub fn bufferStream(self: *Response, allocator: std.mem.Allocator) !void {
+        const stream = self.stream orelse return;
+        var out: std.Io.Writer.Allocating = .init(allocator);
+        errdefer out.deinit();
+        try stream.write_fn(stream.context, &out.writer);
+        const payload = try out.toOwnedSlice();
+        if (self.owned_body) |buf| allocator.free(buf);
+        self.body = payload;
+        self.owned_body = payload;
+        if (stream.deinit_fn) |f| f(stream.context, allocator);
+        self.stream = null;
+    }
+
     pub fn eventStream(
         allocator: std.mem.Allocator,
         events: []const ServerSentEvent,
@@ -183,7 +295,7 @@ pub const Response = struct {
         var out: std.ArrayList(u8) = .empty;
         errdefer out.deinit(allocator);
 
-        var writer = out.writer(allocator);
+        var writer = zio.listWriter(&out, allocator);
         for (events) |event| {
             if (event.id) |value| try writer.print("id: {s}\n", .{value});
             if (event.event) |value| try writer.print("event: {s}\n", .{value});
@@ -215,7 +327,38 @@ pub const Response = struct {
         return next;
     }
 
+    pub const HeaderError = error{ InvalidHeaderName, InvalidHeaderValue };
+
+    /// Rejects header names that are not RFC 9110 tokens and values containing
+    /// CR, LF or NUL (response splitting / header injection).
+    pub fn validateHeader(name: []const u8, value: []const u8) HeaderError!void {
+        if (name.len == 0) return error.InvalidHeaderName;
+        for (name) |c| {
+            if (!isTokenChar(c)) return error.InvalidHeaderName;
+        }
+        for (value) |c| {
+            if (c == '\r' or c == '\n' or c == 0) return error.InvalidHeaderValue;
+        }
+    }
+
+    fn isTokenChar(c: u8) bool {
+        return switch (c) {
+            'a'...'z', 'A'...'Z', '0'...'9' => true,
+            '!', '#', '$', '%', '&', '\'', '*', '+', '-', '.', '^', '_', '`', '|', '~' => true,
+            else => false,
+        };
+    }
+
+    fn validateCookiePart(part: []const u8, is_name: bool) HeaderError!void {
+        if (is_name and part.len == 0) return error.InvalidHeaderValue;
+        for (part) |c| {
+            if (c < 0x21 or c == 0x7f or c == ';' or c == ',') return error.InvalidHeaderValue;
+            if (is_name and !isTokenChar(c)) return error.InvalidHeaderValue;
+        }
+    }
+
     pub fn setHeader(self: *Response, allocator: std.mem.Allocator, name: []const u8, value: []const u8) !void {
+        try validateHeader(name, value);
         const owned_name = try allocator.dupe(u8, name);
         errdefer allocator.free(owned_name);
         const owned_value = try allocator.dupe(u8, value);
@@ -237,7 +380,12 @@ pub const Response = struct {
         var builder: std.ArrayList(u8) = .empty;
         defer builder.deinit(allocator);
 
-        var writer = builder.writer(allocator);
+        try validateCookiePart(name, true);
+        try validateCookiePart(value, false);
+        if (opts.path) |path| try validateCookiePart(path, false);
+        if (opts.domain) |domain| try validateCookiePart(domain, false);
+
+        var writer = zio.listWriter(&builder, allocator);
         try writer.print("{s}={s}", .{ name, value });
 
         if (opts.path) |path| try writer.print("; Path={s}", .{path});
@@ -333,6 +481,10 @@ pub const Response = struct {
     }
 
     pub fn deinit(self: *Response, allocator: std.mem.Allocator) void {
+        if (self.stream) |stream| {
+            if (stream.deinit_fn) |f| f(stream.context, allocator);
+            self.stream = null;
+        }
         if (self.owned_body) |buf| {
             allocator.free(buf);
             self.owned_body = null;

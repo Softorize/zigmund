@@ -119,6 +119,9 @@ pub fn build(b: *std.Build) void {
         "tests/conformance/computed_fields_test.zig",
         "tests/conformance/discriminated_union_test.zig",
         "tests/conformance/openapi_defaults_test.zig",
+        "tests/conformance/security_hardening_test.zig",
+        "tests/conformance/http_semantics_test.zig",
+        "tests/conformance/streaming_test.zig",
         "tests/parity/matrix_test.zig",
         "tests/perf/smoke_test.zig",
         "tests/perf/microbench_test.zig",
@@ -201,34 +204,34 @@ pub fn build(b: *std.Build) void {
 }
 
 fn applyNativeTlsLinks(step: *std.Build.Step.Compile, openssl_prefix: ?[]const u8) void {
-    step.linkLibC();
-    step.linkSystemLibrary("ssl");
-    step.linkSystemLibrary("crypto");
-    step.linkSystemLibrary("z");
+    const b = step.step.owner;
+    const m = step.root_module;
+    m.link_libc = true;
+    m.linkSystemLibrary("ssl", .{});
+    m.linkSystemLibrary("crypto", .{});
+    m.linkSystemLibrary("z", .{});
 
     if (openssl_prefix) |prefix| {
-        const include_path = std.fmt.allocPrint(step.step.owner.allocator, "{s}/include", .{prefix}) catch return;
-        const lib_path = std.fmt.allocPrint(step.step.owner.allocator, "{s}/lib", .{prefix}) catch return;
-        step.addIncludePath(.{ .cwd_relative = include_path });
-        step.addLibraryPath(.{ .cwd_relative = lib_path });
+        m.addIncludePath(.{ .cwd_relative = b.fmt("{s}/include", .{prefix}) });
+        m.addLibraryPath(.{ .cwd_relative = b.fmt("{s}/lib", .{prefix}) });
         return;
     }
 
-    if (pathExists("/opt/homebrew/include")) {
-        step.addIncludePath(.{ .cwd_relative = "/opt/homebrew/include" });
-    }
-    if (pathExists("/opt/homebrew/lib")) {
-        step.addLibraryPath(.{ .cwd_relative = "/opt/homebrew/lib" });
-    }
-    if (pathExists("/usr/local/include")) {
-        step.addIncludePath(.{ .cwd_relative = "/usr/local/include" });
-    }
-    if (pathExists("/usr/local/lib")) {
-        step.addLibraryPath(.{ .cwd_relative = "/usr/local/lib" });
+    const candidates = [_][]const u8{
+        "/opt/homebrew",
+        "/usr/local",
+    };
+    for (candidates) |prefix| {
+        if (pathExists(b, b.fmt("{s}/include", .{prefix}))) {
+            m.addIncludePath(.{ .cwd_relative = b.fmt("{s}/include", .{prefix}) });
+        }
+        if (pathExists(b, b.fmt("{s}/lib", .{prefix}))) {
+            m.addLibraryPath(.{ .cwd_relative = b.fmt("{s}/lib", .{prefix}) });
+        }
     }
 }
 
-fn pathExists(path: []const u8) bool {
-    std.fs.cwd().access(path, .{}) catch return false;
+fn pathExists(b: *std.Build, path: []const u8) bool {
+    std.Io.Dir.cwd().access(b.graph.io, path, .{}) catch return false;
     return true;
 }

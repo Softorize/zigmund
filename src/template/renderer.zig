@@ -269,9 +269,15 @@ pub const Renderer = struct {
                 const rs = try right.toString(self.arena);
                 defer self.arena.free(rs);
                 const result = try std.fmt.allocPrint(self.arena, "{s}{s}", .{ ls, rs });
-                return Value{ .safe_string = result };
+                return concatSafety(left, right, result);
             },
         };
+    }
+
+    /// Concatenation is only safe when neither operand is untrusted text.
+    fn concatSafety(left: Value, right: Value, result: []const u8) Value {
+        if (left == .string or right == .string) return Value{ .string = result };
+        return Value{ .safe_string = result };
     }
 
     fn evalUnary(self: *Renderer, u: ast.Unary) !Value {
@@ -298,7 +304,7 @@ pub const Renderer = struct {
                     defer self.arena.free(ls);
                     const rs = try right.toString(self.arena);
                     defer self.arena.free(rs);
-                    break :blk Value{ .safe_string = try std.fmt.allocPrint(self.arena, "{s}{s}", .{ ls, rs }) };
+                    break :blk concatSafety(left, right, try std.fmt.allocPrint(self.arena, "{s}{s}", .{ ls, rs }));
                 }
                 if (left == .float or right == .float) {
                     break :blk Value{ .float = left.toFloat() + right.toFloat() };

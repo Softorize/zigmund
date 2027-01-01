@@ -241,7 +241,10 @@ pub const Connection = if (builtin.link_libc) struct {
             const err_code = c.SSL_get_error(self.ssl, rc);
             switch (err_code) {
                 c.SSL_ERROR_ZERO_RETURN => return error.EndOfStream,
-                c.SSL_ERROR_WANT_READ, c.SSL_ERROR_WANT_WRITE => continue,
+                // Sockets are blocking; WANT_* only surfaces when SO_RCVTIMEO /
+                // SO_SNDTIMEO expired (or on renegotiation, which is disabled).
+                // Treat as a timeout instead of spinning.
+                c.SSL_ERROR_WANT_READ, c.SSL_ERROR_WANT_WRITE => return error.ReadFailed,
                 else => return error.ReadFailed,
             }
         }
@@ -260,7 +263,7 @@ pub const Connection = if (builtin.link_libc) struct {
 
             const err_code = c.SSL_get_error(self.ssl, rc);
             switch (err_code) {
-                c.SSL_ERROR_WANT_READ, c.SSL_ERROR_WANT_WRITE => continue,
+                c.SSL_ERROR_WANT_READ, c.SSL_ERROR_WANT_WRITE => return error.WriteFailed,
                 c.SSL_ERROR_ZERO_RETURN => return error.EndOfStream,
                 else => return error.WriteFailed,
             }

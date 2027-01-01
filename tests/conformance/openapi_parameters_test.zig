@@ -24,8 +24,8 @@ fn plainHandler(req: *zigmund.Request, allocator: std.mem.Allocator) !zigmund.Re
 
 fn richParamHandler(
     next: zigmund.Query(std.Uri, .{ .alias = "next", .description = "Next page URI" }),
-    ip: zigmund.Query(std.net.Ip4Address, .{ .alias = "ip", .description = "Client IPv4" }),
-    peer: zigmund.Query(std.net.Ip6Address, .{ .alias = "peer", .description = "Peer IPv6" }),
+    ip: zigmund.Query(std.Io.net.Ip4Address, .{ .alias = "ip", .description = "Client IPv4" }),
+    peer: zigmund.Query(std.Io.net.Ip6Address, .{ .alias = "peer", .description = "Peer IPv6" }),
     allocator: std.mem.Allocator,
 ) !zigmund.Response {
     return zigmund.Response.json(allocator, .{

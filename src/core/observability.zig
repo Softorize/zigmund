@@ -1,4 +1,5 @@
 const std = @import("std");
+const zio = @import("../runtime/io.zig");
 const App = @import("app.zig").App;
 const Request = @import("../http/request.zig").Request;
 
@@ -11,13 +12,19 @@ pub const StructuredLogRedactionOptions = struct {
 };
 
 pub fn elapsedMicros(start_ns: i128) u64 {
-    const now_ns = std.time.nanoTimestamp();
+    const now_ns = zio.nanoTimestamp();
     const latency_ns: i128 = if (now_ns > start_ns) now_ns - start_ns else 0;
     return @intCast(@divFloor(latency_ns, 1_000));
 }
 
 pub fn observabilityPath(req: *const Request) []const u8 {
     return req.dependency("zigmund.route.path_template") orelse req.path;
+}
+
+/// Metric label for the request path: the route template, or a single
+/// `<unmatched>` bucket so 404 scans cannot create unbounded series.
+pub fn metricsPath(req: *const Request) []const u8 {
+    return req.dependency("zigmund.route.path_template") orelse @import("metrics_registry.zig").unmatched_path_label;
 }
 
 pub fn jsonTelemetrySink(event: App.TelemetryEvent, allocator: std.mem.Allocator) !void {
@@ -132,7 +139,7 @@ pub fn jsonAuditSink(event: App.AuditEvent, allocator: std.mem.Allocator) !void 
 
 pub fn writeStderrLine(line: []const u8) !void {
     var stderr_buffer: [4096]u8 = undefined;
-    var stderr_writer = std.fs.File.stderr().writer(&stderr_buffer);
+    var stderr_writer = std.Io.File.stderr().writer(zio.get(), &stderr_buffer);
     try stderr_writer.interface.writeAll(line);
     try stderr_writer.interface.writeAll("\n");
     try stderr_writer.interface.flush();

@@ -4,7 +4,7 @@ Zigmund runs on a native Zig HTTP server -- there is no WSGI or ASGI adapter lay
 
 ## Overview
 
-In the Python ecosystem, WSGI (Web Server Gateway Interface) and ASGI (Asynchronous Server Gateway Interface) provide a standard interface between web servers and web applications. Zigmund does not use this pattern. Instead, the application creates an HTTP server directly using `app.listen()` or `app.serve()`, handling connections with Zig's native networking stack.
+In the Python ecosystem, WSGI (Web Server Gateway Interface) and ASGI (Asynchronous Server Gateway Interface) provide a standard interface between web servers and web applications. Zigmund does not use this pattern. Instead, the application creates an HTTP server directly using `app.serve()`, handling connections with Zig's native networking stack.
 
 This page exists for developers migrating from Python/FastAPI who are looking for the WSGI/ASGI equivalent in Zigmund.
 
@@ -19,7 +19,7 @@ fn serverInfo(_: *zigmund.Request, allocator: std.mem.Allocator) !zigmund.Respon
         .runtime = "native Zig HTTP server",
         .protocol = "HTTP/1.1",
         .wsgi_equivalent = "not applicable — Zig runs natively",
-        .message = "zigmund.App runs directly without WSGI/ASGI; configure with AppConfig and call app.listen()",
+        .message = "zigmund.App runs directly without WSGI/ASGI; configure with AppConfig and call app.serve()",
     });
 }
 
@@ -35,7 +35,7 @@ fn serverInfo(_: *zigmund.Request, allocator: std.mem.Allocator) !zigmund.Respon
 ///   try app.get("/", handler, .{});
 ///
 ///   // Start the native server
-///   try app.listen(.{ .port = 8000 });
+///   try app.serve(.{ .port = 8000 });
 
 pub fn buildExample(app: *zigmund.App) !void {
     try app.get("/server-info", serverInfo, .{
@@ -64,7 +64,7 @@ Zigmund's built-in HTTP server handles connections directly. There is no interme
 
 ### 2. Starting the Server
 
-Instead of configuring a WSGI server (Gunicorn, uWSGI) or ASGI server (Uvicorn, Daphne), you simply call `app.serve()` or `app.listen()`:
+Instead of configuring a WSGI server (Gunicorn, uWSGI) or ASGI server (Uvicorn, Daphne), you simply call `app.serve()`:
 
 ```zig
 var app = try zigmund.App.init(allocator, .{
@@ -112,7 +112,7 @@ While Zigmund can serve clients directly, production deployments often place a r
 ## Key Points
 
 - Zigmund runs natively without WSGI, ASGI, or any gateway interface.
-- `app.serve()` or `app.listen()` starts the built-in HTTP server directly.
+- `app.serve()` starts the built-in HTTP server directly.
 - The application compiles to a single static binary -- no runtime dependencies.
 - Worker threads are managed internally by the Zig runtime.
 - A reverse proxy (Nginx, Caddy) is optional but recommended for TLS and static files in production.

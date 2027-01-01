@@ -1,4 +1,5 @@
 const std = @import("std");
+const zio = @import("../runtime/io.zig");
 const types = @import("../core/types.zig");
 const router_mod = @import("../core/router.zig");
 const security = @import("../security/mod.zig");
@@ -195,7 +196,7 @@ pub fn generate(
     var out: std.ArrayList(u8) = .empty;
     errdefer out.deinit(allocator);
 
-    var writer = out.writer(allocator);
+    var writer = zio.listWriter(&out, allocator);
     try writer.writeAll("{");
 
     try writeFieldName(&writer, "openapi");
@@ -1082,7 +1083,7 @@ fn renderInjectedRequestBodyJson(
 ) ![]u8 {
     var out: std.ArrayList(u8) = .empty;
     errdefer out.deinit(allocator);
-    var writer = out.writer(allocator);
+    var writer = zio.listWriter(&out, allocator);
     try writeInjectedRequestBody(&writer, specs, examples);
     return out.toOwnedSlice(allocator);
 }
@@ -2373,7 +2374,7 @@ fn renderResponseEntryValueJson(
 ) ![]u8 {
     var out: std.ArrayList(u8) = .empty;
     errdefer out.deinit(allocator);
-    var writer = out.writer(allocator);
+    var writer = zio.listWriter(&out, allocator);
     try writeResponseEntryValue(&writer, allocator, entry);
     return out.toOwnedSlice(allocator);
 }

@@ -26,8 +26,8 @@ for required_file in SECURITY.md SUPPORT.md .github/CODEOWNERS .github/workflows
   fi
 done
 
-if ! grep -q '\.minimum_zig_version = "0.15.2"' build.zig.zon; then
-  echo "build.zig.zon minimum Zig version is not pinned to 0.15.2" >&2
+if ! grep -q '\.minimum_zig_version = "0.16.0"' build.zig.zon; then
+  echo "build.zig.zon minimum Zig version is not pinned to 0.16.0" >&2
   exit 1
 fi
 

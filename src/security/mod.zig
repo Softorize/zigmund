@@ -1,4 +1,5 @@
 const std = @import("std");
+const zio = @import("../runtime/io.zig");
 const Request = @import("../http/request.zig").Request;
 
 pub const ResolveError = error{
@@ -85,7 +86,7 @@ pub const HTTPBasicCredentials = struct {
     }
 };
 
-pub const BasicDecodeError = std.mem.Allocator.Error || std.base64.Base64Decoder.Error || error{
+pub const BasicDecodeError = std.mem.Allocator.Error || std.base64.Error || error{
     InvalidBasicCredentials,
 };
 
@@ -144,7 +145,7 @@ pub const HTTPBasic = struct {
     ) (ResolveError || BasicDecodeError)!?HTTPBasicCredentials {
         const parsed = try self.resolve(req);
         if (parsed == null) return null;
-        return decodeBasicCredentials(allocator, parsed.?.credentials);
+        return try decodeBasicCredentials(allocator, parsed.?.credentials);
     }
 };
 
@@ -258,6 +259,10 @@ pub const JwtValidationOptions = struct {
     required_scopes: []const []const u8 = &.{},
     clock_skew_seconds: i64 = 60,
     current_time_seconds: ?i64 = null,
+    /// Reject tokens without an `exp` claim (RFC 8725 §3.10 best practice).
+    require_exp: bool = true,
+    /// Minimum HMAC key length in bytes (RFC 7518 §3.2 requires >= 32 for HS256).
+    min_secret_len: usize = 32,
 };
 
 pub const JwtValidationError = error{
@@ -271,6 +276,8 @@ pub const JwtValidationError = error{
     JwtIssuerMismatch,
     JwtAudienceMismatch,
     JwtScopeMismatch,
+    JwtMissingExpiration,
+    JwtSecretTooShort,
 };
 
 pub const VerifiedHS256Bearer = struct {
@@ -341,6 +348,8 @@ pub fn validateHs256JwtToken(
 ) JwtValidationError!void {
     const HmacSha256 = std.crypto.auth.hmac.sha2.HmacSha256;
 
+    if (secret.len < options.min_secret_len) return error.JwtSecretTooShort;
+
     const first_dot = std.mem.indexOfScalar(u8, token, '.') orelse return error.InvalidJwt;
     const second_dot = std.mem.indexOfScalarPos(u8, token, first_dot + 1, '.') orelse return error.InvalidJwt;
     if (std.mem.indexOfScalarPos(u8, token, second_dot + 1, '.') != null) return error.InvalidJwt;
@@ -401,7 +410,7 @@ pub fn signHs256JwtToken(
     secret: []const u8,
 ) ![]u8 {
     const header_json = "{\"alg\":\"HS256\",\"typ\":\"JWT\"}";
-    const payload_json = try std.json.stringifyAlloc(allocator, claims_payload, .{ .emit_null_optional_fields = false });
+    const payload_json = try std.fmt.allocPrint(allocator, "{f}", .{std.json.fmt(claims_payload, .{ .emit_null_optional_fields = false })});
     defer allocator.free(payload_json);
 
     return makeHs256Jwt(allocator, header_json, payload_json, secret);
@@ -565,11 +574,13 @@ fn decodeJwtSegment(
 }
 
 fn validateJwtClaims(claims: std.json.Value, options: JwtValidationOptions) JwtValidationError!void {
-    const now = options.current_time_seconds orelse std.time.timestamp();
+    const now = options.current_time_seconds orelse zio.timestamp();
     const skew = @max(options.clock_skew_seconds, 0);
 
     if (jsonIntField(claims, "exp")) |expires_at| {
         if (now > expires_at + skew) return error.JwtExpired;
+    } else if (options.require_exp) {
+        return error.JwtMissingExpiration;
     }
     if (jsonIntField(claims, "nbf")) |not_before| {
         if (now + skew < not_before) return error.JwtNotYetValid;
@@ -603,9 +614,18 @@ fn jsonIntField(value: std.json.Value, key: []const u8) ?i64 {
     const item = value.object.get(key) orelse return null;
     return switch (item) {
         .integer => |number| number,
-        .number_string => |number| std.fmt.parseInt(i64, number, 10) catch null,
+        .number_string => |number| std.fmt.parseInt(i64, number, 10) catch
+            (if (std.fmt.parseFloat(f64, number)) |f| floatToSeconds(f) else |_| null),
+        // NumericDate may be a JSON float (RFC 7519 §2).
+        .float => |f| floatToSeconds(f),
         else => null,
     };
+}
+
+fn floatToSeconds(f: f64) ?i64 {
+    if (std.math.isNan(f) or std.math.isInf(f)) return null;
+    if (f > 9.2e18 or f < -9.2e18) return null;
+    return @intFromFloat(@floor(f));
 }
 
 fn jwtAudienceMatches(value: std.json.Value, expected_audience: []const u8) bool {
@@ -658,7 +678,7 @@ fn joinScopes(allocator: std.mem.Allocator, scopes: []const []const u8) ![]u8 {
     var out: std.ArrayList(u8) = .empty;
     errdefer out.deinit(allocator);
 
-    var writer = out.writer(allocator);
+    var writer = zio.listWriter(&out, allocator);
     for (scopes, 0..) |scope, idx| {
         if (idx != 0) try writer.writeByte(' ');
         try writer.writeAll(scope);
@@ -697,8 +717,11 @@ test "bearer parsing" {
     var req = try Request.initSynthetic(std.testing.allocator, .GET, "/", "");
     defer req.deinit();
 
-    const bearer = HTTPBearer{};
-    try std.testing.expect((try bearer.resolve(&req)) == null);
+    // auto_error (default): a missing header is a 401.
+    try std.testing.expectError(error.Unauthorized, (HTTPBearer{}).resolve(&req));
+    // auto_error disabled: missing credentials resolve to null.
+    const optional_bearer = HTTPBearer{ .auto_error = false };
+    try std.testing.expect((try optional_bearer.resolve(&req)) == null);
 }
 
 test "authorization header and bearer helper parsing" {
@@ -769,11 +792,11 @@ test "hs256 jwt validator enforces issuer audience and scopes" {
         std.testing.allocator,
         "{\"alg\":\"HS256\",\"typ\":\"JWT\"}",
         "{\"iss\":\"https://issuer.example\",\"aud\":[\"zigmund-api\"],\"scope\":\"orders:read orders:write\",\"exp\":4102444800,\"nbf\":1700000000}",
-        "super-secret",
+        "super-secret-key-for-tests-0123456789",
     );
     defer std.testing.allocator.free(token);
 
-    try validateHs256JwtToken(token, "super-secret", .{
+    try validateHs256JwtToken(token, "super-secret-key-for-tests-0123456789", .{
         .issuer = "https://issuer.example",
         .audience = "zigmund-api",
         .required_scopes = &.{"orders:read"},
@@ -786,7 +809,7 @@ test "verified hs256 bearer maps invalid auth and missing scopes" {
         std.testing.allocator,
         "{\"alg\":\"HS256\",\"typ\":\"JWT\"}",
         "{\"iss\":\"https://issuer.example\",\"aud\":\"zigmund-api\",\"scope\":\"orders:read\",\"exp\":4102444800}",
-        "super-secret",
+        "super-secret-key-for-tests-0123456789",
     );
     defer std.testing.allocator.free(token);
 
@@ -799,7 +822,7 @@ test "verified hs256 bearer maps invalid auth and missing scopes" {
     defer req.deinit();
 
     const accepted = VerifiedHS256Bearer{
-        .secret = "super-secret",
+        .secret = "super-secret-key-for-tests-0123456789",
         .validation = .{
             .issuer = "https://issuer.example",
             .audience = "zigmund-api",
@@ -810,7 +833,7 @@ test "verified hs256 bearer maps invalid auth and missing scopes" {
     try std.testing.expectEqualStrings(token, (try accepted.resolve(&req)).?);
 
     const insufficient_scope = VerifiedHS256Bearer{
-        .secret = "super-secret",
+        .secret = "super-secret-key-for-tests-0123456789",
         .validation = .{
             .required_scopes = &.{"orders:delete"},
             .current_time_seconds = 1_800_000_000,
@@ -819,7 +842,7 @@ test "verified hs256 bearer maps invalid auth and missing scopes" {
     try std.testing.expectError(error.InsufficientScope, insufficient_scope.resolve(&req));
 
     const bad_secret = VerifiedHS256Bearer{
-        .secret = "wrong-secret",
+        .secret = "wrong-secret-key-for-tests-012345678",
     };
     try std.testing.expectError(error.Unauthorized, bad_secret.resolve(&req));
 }
@@ -833,23 +856,23 @@ test "signHs256JwtToken round-trip with validateHs256JwtToken" {
         .scope = "read write",
     };
 
-    const token = try signHs256JwtToken(std.testing.allocator, claims, "test-secret-key");
+    const token = try signHs256JwtToken(std.testing.allocator, claims, "test-secret-key-0123456789abcdef0123");
     defer std.testing.allocator.free(token);
 
     // Validate the signed token succeeds with correct secret and matching options
-    try validateHs256JwtToken(token, "test-secret-key", .{
+    try validateHs256JwtToken(token, "test-secret-key-0123456789abcdef0123", .{
         .issuer = "https://auth.example.com",
         .required_scopes = &.{ "read", "write" },
         .current_time_seconds = 1_800_000_000,
     });
 
     // Validate the signed token fails with wrong secret
-    try std.testing.expectError(error.JwtSignatureMismatch, validateHs256JwtToken(token, "wrong-key", .{
+    try std.testing.expectError(error.JwtSignatureMismatch, validateHs256JwtToken(token, "wrong-key-0123456789abcdef0123456789", .{
         .current_time_seconds = 1_800_000_000,
     }));
 
     // Validate the signed token fails with wrong issuer
-    try std.testing.expectError(error.JwtIssuerMismatch, validateHs256JwtToken(token, "test-secret-key", .{
+    try std.testing.expectError(error.JwtIssuerMismatch, validateHs256JwtToken(token, "test-secret-key-0123456789abcdef0123", .{
         .issuer = "https://wrong-issuer.example.com",
         .current_time_seconds = 1_800_000_000,
     }));
@@ -863,11 +886,24 @@ test "signHs256JwtToken with JwtClaims struct" {
         .iat = 1700000000,
     };
 
-    const token = try signHs256JwtToken(std.testing.allocator, claims, "my-secret");
+    const token = try signHs256JwtToken(std.testing.allocator, claims, "my-secret-0123456789abcdef0123456789");
     defer std.testing.allocator.free(token);
 
-    try validateHs256JwtToken(token, "my-secret", .{
+    try validateHs256JwtToken(token, "my-secret-0123456789abcdef0123456789", .{
         .issuer = "zigmund",
         .current_time_seconds = 1_800_000_000,
     });
+}
+
+test "hs256 validator rejects short secrets and tokens without exp" {
+    const secret = "super-secret-key-for-tests-0123456789";
+    const no_exp = try makeHs256Jwt(std.testing.allocator, "{\"alg\":\"HS256\",\"typ\":\"JWT\"}", "{\"sub\":\"u1\"}", secret);
+    defer std.testing.allocator.free(no_exp);
+    try std.testing.expectError(error.JwtMissingExpiration, validateHs256JwtToken(no_exp, secret, .{}));
+    try validateHs256JwtToken(no_exp, secret, .{ .require_exp = false });
+    try std.testing.expectError(error.JwtSecretTooShort, validateHs256JwtToken(no_exp, "short", .{ .require_exp = false }));
+
+    const float_exp = try makeHs256Jwt(std.testing.allocator, "{\"alg\":\"HS256\",\"typ\":\"JWT\"}", "{\"exp\":1.7e9}", secret);
+    defer std.testing.allocator.free(float_exp);
+    try std.testing.expectError(error.JwtExpired, validateHs256JwtToken(float_exp, secret, .{ .current_time_seconds = 1_800_000_000 }));
 }

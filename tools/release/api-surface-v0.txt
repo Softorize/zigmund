@@ -42,6 +42,7 @@ Header
 HeaderOptions
 HealthCheckEntry
 HealthCheckFn
+HstsOptions
 HttpsRedirectConfig
 InMemoryStore
 IncludeRouterOptions
@@ -84,6 +85,7 @@ RouteOptions
 Router
 Scope
 Security
+SecurityHeadersConfig
 SecurityNamed
 SecurityNamedOptional
 SecurityOptional
@@ -117,6 +119,7 @@ WebSocketException
 WebSocketRouteOptions
 WebSocketSession
 bearerTokenFromHeader
+cli
 compressionMw
 contentNegotiationMw
 core
@@ -140,6 +143,7 @@ openapi
 params
 parseAuthorizationHeader
 parseScopesRawAlloc
+password
 problemBadRequest
 problemConflict
 problemForbidden
@@ -153,8 +157,11 @@ renderJinjaString
 runtime
 schema
 security
+securityHeadersMw
+sessionDestroy
 sessionMw
 sessionMwWithStore
+sessionRegenerate
 status
 template
 testing

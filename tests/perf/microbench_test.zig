@@ -1,4 +1,5 @@
 const std = @import("std");
+const zio = @import("zigmund").runtime.io;
 const zigmund = @import("zigmund");
 
 fn health(req: *zigmund.Request, allocator: std.mem.Allocator) !zigmund.Response {
@@ -29,7 +30,7 @@ test "perf microbenchmark: single json endpoint throughput and mean latency" {
     var client = zigmund.TestClient.init(perf_allocator, &app);
     const iterations: usize = 5_000;
 
-    var timer = try std.time.Timer.start();
+    var timer = zio.Timer.start();
     var i: usize = 0;
     while (i < iterations) : (i += 1) {
         var res = try client.get("/health");

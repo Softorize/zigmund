@@ -84,15 +84,17 @@ fn requestHookWithContext(req: *Request, allocator: std.mem.Allocator, context: 
     const host = req.header("host");
 
     if (host == null) {
-        if (!state.config.allow_missing_host) {
-            try req.setDependencyValue("_trusted_host_rejected", "true");
-        }
+        if (!state.config.allow_missing_host) rejectHost(req);
         return;
     }
 
-    if (!isHostAllowed(state.config, host.?)) {
-        try req.setDependencyValue("_trusted_host_rejected", "true");
-    }
+    if (!isHostAllowed(state.config, host.?)) rejectHost(req);
+}
+
+fn rejectHost(req: *Request) void {
+    var response = Response.text("Invalid host header").withStatus(.bad_request);
+    response.content_type = "text/plain";
+    req.respondEarly(response);
 }
 
 fn responseHookWithContext(
@@ -101,14 +103,11 @@ fn responseHookWithContext(
     allocator: std.mem.Allocator,
     context: ?*anyopaque,
 ) !void {
+    // Rejections are answered before the handler runs (see `rejectHost`).
+    _ = req;
+    _ = response;
     _ = allocator;
     _ = context;
-
-    if (req.dependency("_trusted_host_rejected")) |_| {
-        response.status = .bad_request;
-        response.body = "Invalid host header";
-        response.content_type = "text/plain";
-    }
 }
 
 fn deinitContext(context: ?*anyopaque, allocator: std.mem.Allocator) void {

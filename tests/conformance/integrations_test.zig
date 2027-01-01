@@ -2,7 +2,7 @@ const std = @import("std");
 const zigmund = @import("zigmund");
 
 test "settings integration loads defaults and typed values from env map" {
-    var env_map = std.process.EnvMap.init(std.testing.allocator);
+    var env_map = std.process.Environ.Map.init(std.testing.allocator);
     defer env_map.deinit();
 
     try env_map.put("APP_NAME", "zigmund");
@@ -29,12 +29,12 @@ test "templates integration renders html payload from bindings" {
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
 
-    try tmp.dir.writeFile(.{
+    try tmp.dir.writeFile(std.testing.io, .{
         .sub_path = "welcome.html",
         .data = "<h1>Hello {{ name }}</h1><p>ID={{id}}</p>",
     });
 
-    const templates_dir = try tmp.dir.realpathAlloc(std.testing.allocator, ".");
+    const templates_dir = try tmp.dir.realPathFileAlloc(std.testing.io, ".", std.testing.allocator);
     defer std.testing.allocator.free(templates_dir);
 
     var templates = try zigmund.TemplatesIntegration.init(std.testing.allocator, templates_dir);
@@ -60,11 +60,11 @@ test "static files integration serves files and supports conditional requests" {
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
 
-    try tmp.dir.makePath("css");
-    try tmp.dir.writeFile(.{ .sub_path = "index.html", .data = "<h1>docs</h1>" });
-    try tmp.dir.writeFile(.{ .sub_path = "css/site.css", .data = "body{margin:0}" });
+    try tmp.dir.createDirPath(std.testing.io, "css");
+    try tmp.dir.writeFile(std.testing.io, .{ .sub_path = "index.html", .data = "<h1>docs</h1>" });
+    try tmp.dir.writeFile(std.testing.io, .{ .sub_path = "css/site.css", .data = "body{margin:0}" });
 
-    const static_root = try tmp.dir.realpathAlloc(std.testing.allocator, ".");
+    const static_root = try tmp.dir.realPathFileAlloc(std.testing.io, ".", std.testing.allocator);
     defer std.testing.allocator.free(static_root);
 
     var app = try zigmund.App.init(std.testing.allocator, .{

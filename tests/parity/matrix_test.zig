@@ -1,26 +1,27 @@
 const std = @import("std");
+const zio = @import("zigmund").runtime.io;
 
 fn fileExists(path: []const u8) bool {
-    std.fs.cwd().access(path, .{}) catch return false;
+    std.Io.Dir.cwd().access(std.testing.io, path, .{}) catch return false;
     return true;
 }
 
 fn fileContains(path: []const u8, needle: []const u8) bool {
-    const data = std.fs.cwd().readFileAlloc(std.testing.allocator, path, 1024 * 1024) catch return false;
+    const data = zio.readFileAlloc(std.testing.allocator, path, 1024 * 1024) catch return false;
     defer std.testing.allocator.free(data);
     return std.mem.indexOf(u8, data, needle) != null;
 }
 
-fn verifyNoStubMarkersInDir(dir: std.fs.Dir, rel_prefix: []const u8, checked_count: *usize) !void {
+fn verifyNoStubMarkersInDir(dir: std.Io.Dir, rel_prefix: []const u8, checked_count: *usize) !void {
     var it = dir.iterate();
-    while (try it.next()) |entry| {
+    while (try it.next(std.testing.io)) |entry| {
         const rel_path = try std.fs.path.join(std.testing.allocator, &.{ rel_prefix, entry.name });
         defer std.testing.allocator.free(rel_path);
 
         switch (entry.kind) {
             .directory => {
-                var child = try dir.openDir(entry.name, .{ .iterate = true });
-                defer child.close();
+                var child = try dir.openDir(std.testing.io, entry.name, .{ .iterate = true });
+                defer child.close(std.testing.io);
                 try verifyNoStubMarkersInDir(child, rel_path, checked_count);
             },
             .file => {
@@ -40,8 +41,8 @@ test "parity tooling and example scaffolds exist" {
 }
 
 test "all parity examples are non-stub implementations" {
-    var dir = try std.fs.cwd().openDir("examples/parity", .{ .iterate = true });
-    defer dir.close();
+    var dir = try std.Io.Dir.cwd().openDir(std.testing.io, "examples/parity", .{ .iterate = true });
+    defer dir.close(std.testing.io);
 
     var checked_count: usize = 0;
     try verifyNoStubMarkersInDir(dir, "examples/parity", &checked_count);

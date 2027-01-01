@@ -1,4 +1,5 @@
 const std = @import("std");
+const zio = @import("../runtime/io.zig");
 const epoch = std.time.epoch;
 
 // ─── Uuid ────────────────────────────────────────────────────────────
@@ -89,7 +90,7 @@ pub const DateTime = struct {
     pub const Error = error{InvalidDateTime};
 
     pub fn now() DateTime {
-        return .{ .epoch_seconds = std.time.timestamp() };
+        return .{ .epoch_seconds = zio.timestamp() };
     }
 
     pub fn fromEpoch(seconds: i64) DateTime {
@@ -101,7 +102,7 @@ pub const DateTime = struct {
     pub fn toIso8601(self: DateTime, buf: []u8) []const u8 {
         if (self.epoch_seconds < 0) {
             // For negative epoch values, output a fallback representation.
-            const written = std.fmt.bufPrint(buf, "1970-01-01T00:00:00Z") catch return buf[0..0];
+            const written = std.fmt.bufPrint(buf, "1970-01-01T00:00:00Z", .{}) catch return buf[0..0];
             return written;
         }
         const secs: u64 = @intCast(self.epoch_seconds);
@@ -367,7 +368,7 @@ test "Uuid JSON serialization round-trip" {
     const uuid = try Uuid.parse(input);
 
     var buf: [256]u8 = undefined;
-    var w: std.json.Stringify.Writer = .fixed(&buf);
+    var w: std.Io.Writer = .fixed(&buf);
     try std.json.Stringify.value(uuid, .{}, &w);
     const json_out = w.buffered();
     try std.testing.expectEqualStrings("\"550e8400-e29b-41d4-a716-446655440000\"", json_out);
@@ -413,7 +414,7 @@ test "DateTime JSON serialization round-trip" {
     const dt = DateTime.fromEpoch(1710417600);
 
     var buf: [256]u8 = undefined;
-    var w: std.json.Stringify.Writer = .fixed(&buf);
+    var w: std.Io.Writer = .fixed(&buf);
     try std.json.Stringify.value(dt, .{}, &w);
     const json_out = w.buffered();
     try std.testing.expectEqualStrings("\"2024-03-14T12:00:00Z\"", json_out);
@@ -478,7 +479,7 @@ test "Duration JSON serialization round-trip" {
     const d = Duration.fromMinutes(5);
 
     var buf: [256]u8 = undefined;
-    var w: std.json.Stringify.Writer = .fixed(&buf);
+    var w: std.Io.Writer = .fixed(&buf);
     try std.json.Stringify.value(d, .{}, &w);
     const json_out = w.buffered();
     try std.testing.expectEqualStrings("300", json_out);

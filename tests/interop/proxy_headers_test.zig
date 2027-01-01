@@ -40,7 +40,7 @@ test "proxy extraction enforces trusted proxy cidr allowlist" {
 
     var req = try zigmund.Request.initSyntheticWithHeaders(std.testing.allocator, .GET, "/", "", &headers);
     defer req.deinit();
-    req.setPeerAddress(std.net.Address.initIp4(.{ 198, 51, 100, 44 }, 18080));
+    req.setPeerAddress(.{ .ip4 = .{ .bytes = .{ 198, 51, 100, 44 }, .port = 18080 } });
 
     const denied = zigmund.runtime.extractProxyInfoWithConfig(&req, .{
         .trusted_proxy_headers = true,
@@ -65,7 +65,7 @@ test "proxy extraction supports ipv6 trusted proxy cidr allowlist" {
 
     var req = try zigmund.Request.initSyntheticWithHeaders(std.testing.allocator, .GET, "/", "", &headers);
     defer req.deinit();
-    req.setPeerAddress(try std.net.Address.parseIp("2001:db8::44", 18080));
+    req.setPeerAddress(try std.Io.net.IpAddress.parse("2001:db8::44", 18080));
 
     const denied = zigmund.runtime.extractProxyInfoWithConfig(&req, .{
         .trusted_proxy_headers = true,
@@ -133,7 +133,7 @@ test "proxy extraction applies trust policy to forwarded headers" {
 
     var req = try zigmund.Request.initSyntheticWithHeaders(std.testing.allocator, .GET, "/", "", &headers);
     defer req.deinit();
-    req.setPeerAddress(std.net.Address.initIp4(.{ 198, 51, 100, 44 }, 18080));
+    req.setPeerAddress(.{ .ip4 = .{ .bytes = .{ 198, 51, 100, 44 }, .port = 18080 } });
 
     const denied = zigmund.runtime.extractProxyInfoWithConfig(&req, .{
         .trusted_proxy_headers = true,

@@ -1,4 +1,5 @@
 const std = @import("std");
+const zio = @import("zigmund").runtime.io;
 const zigmund = @import("zigmund");
 
 fn health(req: *zigmund.Request, allocator: std.mem.Allocator) !zigmund.Response {
@@ -17,7 +18,7 @@ test "dispatch smoke throughput baseline" {
 
     var client = zigmund.TestClient.init(std.testing.allocator, &app);
 
-    var timer = try std.time.Timer.start();
+    var timer = zio.Timer.start();
     var i: usize = 0;
     while (i < 1000) : (i += 1) {
         var res = try client.get("/health");

@@ -1,5 +1,7 @@
 const std = @import("std");
+const zio = @import("zigmund").runtime.io;
 const zigmund = @import("zigmund");
+const tnet = zigmund.testing.net;
 
 const ServeThreadCtx = struct {
     app: *zigmund.App,
@@ -8,7 +10,7 @@ const ServeThreadCtx = struct {
 };
 
 const AuditCapture = struct {
-    mutex: std.Thread.Mutex = .{},
+    mutex: zio.Mutex = .{},
     actions: std.ArrayListUnmanaged([]u8) = .empty,
 
     fn deinit(self: *AuditCapture, allocator: std.mem.Allocator) void {
@@ -44,39 +46,8 @@ fn serveThread(ctx: *ServeThreadCtx) void {
     };
 }
 
-fn reservePort() !u16 {
-    const address = try std.net.Address.resolveIp("127.0.0.1", 0);
-    var listener = try address.listen(.{
-        .reuse_address = true,
-    });
-    defer listener.deinit();
-    return listener.listen_address.getPort();
-}
 
-fn connectWithRetry(address: std.net.Address) !std.net.Stream {
-    var attempt: usize = 0;
-    while (attempt < 20) : (attempt += 1) {
-        const stream = std.net.tcpConnectToAddress(address) catch |err| {
-            if (attempt + 1 >= 20) return err;
-            std.Thread.sleep(50 * std.time.ns_per_ms);
-            continue;
-        };
-        return stream;
-    }
-    return error.ConnectionFailed;
-}
 
-fn waitReadable(fd: std.posix.fd_t, timeout_ms: i32) !bool {
-    var pfd = [1]std.posix.pollfd{.{
-        .fd = fd,
-        .events = std.posix.POLL.IN,
-        .revents = undefined,
-    }};
-
-    const n = try std.posix.poll(&pfd, timeout_ms);
-    if (n == 0) return false;
-    return (pfd[0].revents & std.posix.POLL.IN) != 0;
-}
 
 fn wsAuthDependency(req: *zigmund.Request, allocator: std.mem.Allocator) !?[]const u8 {
     _ = allocator;
@@ -119,17 +90,17 @@ fn wsInsufficientScopeResponseHandler(req: *const zigmund.Request, allocator: st
 }
 
 fn sendWebSocketUpgrade(
-    address: std.net.Address,
+    address: std.Io.net.IpAddress,
     target: []const u8,
     extra_headers: []const std.http.Header,
 ) ![]u8 {
-    var stream = try connectWithRetry(address);
+    var stream = try tnet.connectWithRetry(address);
     defer stream.close();
 
     var request_buf: std.ArrayList(u8) = .empty;
     defer request_buf.deinit(std.testing.allocator);
 
-    var writer = request_buf.writer(std.testing.allocator);
+    var writer = zio.listWriter(&request_buf, std.testing.allocator);
     try writer.print("GET {s} HTTP/1.1\r\n", .{target});
     try writer.writeAll("Host: 127.0.0.1\r\n");
     try writer.writeAll("Upgrade: websocket\r\n");
@@ -144,7 +115,7 @@ fn sendWebSocketUpgrade(
     try writer.writeAll("\r\n");
     try stream.writeAll(request_buf.items);
 
-    const readable = try waitReadable(stream.handle, 2_000);
+    const readable = try tnet.waitReadable(stream.handle, 2_000);
     if (!readable) return error.ResponseTimeout;
 
     var read_buf: [4096]u8 = undefined;
@@ -152,7 +123,7 @@ fn sendWebSocketUpgrade(
     while (attempts < 5) : (attempts += 1) {
         const n = try stream.read(&read_buf);
         if (n > 0) return std.testing.allocator.dupe(u8, read_buf[0..n]);
-        std.Thread.sleep(20 * std.time.ns_per_ms);
+        zio.sleep(20 * std.time.ns_per_ms);
     }
     return error.EmptyResponse;
 }
@@ -181,7 +152,7 @@ fn containsIgnoreCase(haystack: []const u8, needle: []const u8) bool {
 }
 
 test "websocket handshake enforces dependency auth and required scopes" {
-    const port = try reservePort();
+    const port = try tnet.reservePort();
 
     var app = try zigmund.App.init(std.testing.allocator, .{
         .title = "websocket-security",
@@ -231,7 +202,7 @@ test "websocket handshake enforces dependency auth and required scopes" {
         thread.join();
     }
 
-    const address = try std.net.Address.resolveIp("127.0.0.1", port);
+    const address = try tnet.address("127.0.0.1", port);
 
     const unauthorized = try sendWebSocketUpgrade(address, "/ws-protected", &.{});
     defer std.testing.allocator.free(unauthorized);
@@ -260,7 +231,7 @@ test "websocket handshake enforces dependency auth and required scopes" {
 }
 
 test "websocket api key auth failures return forbidden without bearer challenge" {
-    const port = try reservePort();
+    const port = try tnet.reservePort();
 
     var app = try zigmund.App.init(std.testing.allocator, .{
         .title = "websocket-api-key-security",
@@ -313,7 +284,7 @@ test "websocket api key auth failures return forbidden without bearer challenge"
         thread.join();
     }
 
-    const address = try std.net.Address.resolveIp("127.0.0.1", port);
+    const address = try tnet.address("127.0.0.1", port);
 
     const unauthorized = try sendWebSocketUpgrade(address, "/ws-api-key-protected", &.{});
     defer std.testing.allocator.free(unauthorized);
@@ -327,7 +298,7 @@ test "websocket api key auth failures return forbidden without bearer challenge"
 }
 
 test "websocket handshake uses custom auth failure handlers when configured" {
-    const port = try reservePort();
+    const port = try tnet.reservePort();
 
     var app = try zigmund.App.init(std.testing.allocator, .{
         .title = "websocket-custom-auth-failure",
@@ -376,7 +347,7 @@ test "websocket handshake uses custom auth failure handlers when configured" {
         thread.join();
     }
 
-    const address = try std.net.Address.resolveIp("127.0.0.1", port);
+    const address = try tnet.address("127.0.0.1", port);
 
     const unauthorized = try sendWebSocketUpgrade(address, "/ws-custom-auth", &.{});
     defer std.testing.allocator.free(unauthorized);
@@ -397,7 +368,7 @@ test "websocket handshake uses custom auth failure handlers when configured" {
 }
 
 test "websocket handshake enforces route origin allowlist" {
-    const port = try reservePort();
+    const port = try tnet.reservePort();
 
     var app = try zigmund.App.init(std.testing.allocator, .{
         .title = "websocket-origin-policy",
@@ -429,7 +400,7 @@ test "websocket handshake enforces route origin allowlist" {
         thread.join();
     }
 
-    const address = try std.net.Address.resolveIp("127.0.0.1", port);
+    const address = try tnet.address("127.0.0.1", port);
 
     const missing_origin = try sendWebSocketUpgrade(address, "/ws-origin", &.{});
     defer std.testing.allocator.free(missing_origin);
@@ -449,7 +420,7 @@ test "websocket handshake enforces route origin allowlist" {
 }
 
 test "websocket handshake enforces required subprotocol negotiation" {
-    const port = try reservePort();
+    const port = try tnet.reservePort();
 
     var app = try zigmund.App.init(std.testing.allocator, .{
         .title = "websocket-subprotocol-policy",
@@ -482,7 +453,7 @@ test "websocket handshake enforces required subprotocol negotiation" {
         thread.join();
     }
 
-    const address = try std.net.Address.resolveIp("127.0.0.1", port);
+    const address = try tnet.address("127.0.0.1", port);
 
     const missing_protocol = try sendWebSocketUpgrade(address, "/ws-subprotocol", &.{});
     defer std.testing.allocator.free(missing_protocol);
@@ -503,7 +474,7 @@ test "websocket handshake enforces required subprotocol negotiation" {
 }
 
 test "websocket handshake emits audit events for auth and policy rejections" {
-    const port = try reservePort();
+    const port = try tnet.reservePort();
 
     var app = try zigmund.App.init(std.testing.allocator, .{
         .title = "websocket-audit-events",
@@ -566,7 +537,7 @@ test "websocket handshake emits audit events for auth and policy rejections" {
         thread.join();
     }
 
-    const address = try std.net.Address.resolveIp("127.0.0.1", port);
+    const address = try tnet.address("127.0.0.1", port);
 
     const unauthorized = try sendWebSocketUpgrade(address, "/ws-protected", &.{});
     defer std.testing.allocator.free(unauthorized);

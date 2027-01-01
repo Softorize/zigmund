@@ -1,4 +1,5 @@
 const std = @import("std");
+const zio = @import("zigmund").runtime.io;
 const zigmund = @import("zigmund");
 
 const source_page = "tutorial/security/oauth2-jwt/";
@@ -67,7 +68,7 @@ fn issueToken(
 
     // For the demo any username/password is accepted. In production, validate
     // credentials against a real user store.
-    const iat = std.time.timestamp();
+    const iat = zio.timestamp();
     const exp = iat + 3600; // 1-hour expiry
 
     const payload_json = try std.fmt.allocPrint(allocator, "{{\"sub\":\"{s}\",\"iss\":\"zigmund-demo\",\"iat\":{d},\"exp\":{d}}}", .{

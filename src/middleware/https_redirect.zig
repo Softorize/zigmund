@@ -25,7 +25,6 @@ const HttpsRedirectState = struct {
 };
 
 fn requestHookWithContext(req: *Request, allocator: std.mem.Allocator, context: ?*anyopaque) !void {
-    _ = allocator;
     const state = contextToState(context) orelse return;
 
     // Check if the request is already HTTPS via X-Forwarded-Proto header.
@@ -47,11 +46,11 @@ fn requestHookWithContext(req: *Request, allocator: std.mem.Allocator, context: 
         break :blk std.fmt.bufPrint(&buf, "https://{s}{s}", .{ host, req.target }) catch return;
     };
 
-    // Store the redirect URL and status for the response hook.
-    try req.setDependencyValue("_https_redirect_url", url);
-    var status_buf: [4]u8 = undefined;
-    const status_str = std.fmt.bufPrint(&status_buf, "{d}", .{@intFromEnum(state.config.redirect_status)}) catch return;
-    try req.setDependencyValue("_https_redirect_status", status_str);
+    // Redirect before the handler runs: a plaintext request must never be
+    // processed when HTTPS is enforced.
+    var response = Response.text("").withStatus(state.config.redirect_status);
+    try response.setHeader(allocator, "location", url);
+    req.respondEarly(response);
 }
 
 fn responseHookWithContext(
@@ -60,17 +59,10 @@ fn responseHookWithContext(
     allocator: std.mem.Allocator,
     context: ?*anyopaque,
 ) !void {
+    _ = req;
+    _ = response;
+    _ = allocator;
     _ = context;
-    const redirect_url = req.dependency("_https_redirect_url") orelse return;
-    const status_str = req.dependency("_https_redirect_status") orelse return;
-
-    const status_int = std.fmt.parseInt(u10, status_str, 10) catch return;
-    const status: std.http.Status = @enumFromInt(status_int);
-
-    response.status = status;
-    response.body = "";
-    response.content_type = "text/plain; charset=utf-8";
-    try response.setHeader(allocator, "location", redirect_url);
 }
 
 fn deinitContext(context: ?*anyopaque, allocator: std.mem.Allocator) void {

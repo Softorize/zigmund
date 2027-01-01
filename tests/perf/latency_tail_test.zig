@@ -1,10 +1,11 @@
 const std = @import("std");
+const zio = @import("zigmund").runtime.io;
 const zigmund = @import("zigmund");
 
 fn delayed(req: *zigmund.Request, allocator: std.mem.Allocator) !zigmund.Response {
     if (std.mem.eql(u8, req.queryParam("slow") orelse "", "1")) {
         const delay_ns: u64 = 150 * std.time.ns_per_us;
-        var timer = try std.time.Timer.start();
+        var timer = zio.Timer.start();
         while (timer.read() < delay_ns) {
             std.atomic.spinLoopHint();
         }
@@ -48,7 +49,7 @@ test "perf latency tail: p95/p99 for mixed normal and slow requests" {
     var i: usize = 0;
     while (i < iterations) : (i += 1) {
         const path = if (i % 20 == 0) "/work?slow=1" else "/work";
-        var timer = try std.time.Timer.start();
+        var timer = zio.Timer.start();
         var res = try client.get(path);
         defer res.deinit(perf_allocator);
         if (res.status != .ok) return error.UnexpectedStatus;
