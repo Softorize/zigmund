@@ -88,6 +88,28 @@ pub const Condition = struct {
     }
 };
 
+pub const WaitError = error{ Timeout, Canceled };
+
+/// Waits until `event` is set or `timeout_ms` elapses. Unlike a single
+/// `Event.waitTimeout`, spurious wakeups do not end the wait early, and the
+/// caller's own cancelation is reported as `error.Canceled` (never as a
+/// timeout) so it can be propagated.
+pub fn waitEvent(event: *Io.Event, timeout_ms: u64) WaitError!void {
+    const io = get();
+    const deadline = Io.Clock.Timestamp.fromNow(io, .{ .raw = .fromMilliseconds(@intCast(timeout_ms)), .clock = .awake });
+    while (true) {
+        event.waitTimeout(io, .{ .deadline = deadline }) catch |err| switch (err) {
+            error.Canceled => return error.Canceled,
+            error.Timeout => {
+                if (event.isSet()) return;
+                if (deadline.durationFromNow(io).raw.toNanoseconds() <= 0) return error.Timeout;
+                continue;
+            },
+        };
+        return;
+    }
+}
+
 /// Wall-clock nanoseconds since the Unix epoch.
 pub fn nanoTimestamp() i128 {
     return @intCast(Io.Timestamp.now(get(), .real).toNanoseconds());

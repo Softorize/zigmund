@@ -32,9 +32,6 @@ fn isFrameworkSeeded(name: []const u8) bool {
     return false;
 }
 
-/// Max depth for on-demand prerequisite resolution (guards against cycles
-/// between registered resolvers that are not declared on the route).
-const max_prerequisite_depth = 16;
 
 pub const RunError = error{
     MissingDependency,
@@ -219,7 +216,7 @@ pub const Registry = struct {
                 }
             }
 
-            const has_prereqs = self.ensurePrerequisites(overrides, req, allocator, spec.depends_on, 0) catch |err| switch (err) {
+            const has_prereqs = self.ensurePrerequisites(overrides, req, allocator, spec.depends_on) catch |err| switch (err) {
                 error.Unauthorized => return error.Unauthorized,
                 error.InsufficientScope => return error.InsufficientScope,
                 error.DependencyCycleDetected => return error.DependencyCycleDetected,
@@ -276,13 +273,11 @@ pub const Registry = struct {
         req: *Request,
         allocator: std.mem.Allocator,
         depends_on: []const []const u8,
-        depth: usize,
     ) !bool {
         for (depends_on) |name| {
             if (req.dependency(name) != null) continue;
             const registry = registryForName(self, overrides, name);
             if (try registry.seedFromAppCache(req, name)) continue;
-            if (depth >= max_prerequisite_depth) return error.DependencyCycleDetected;
             const entry = registry.lookupEntry(name) orelse return false;
             const maybe_value = try entry.resolver(req, allocator);
             try req.markRegistryResolved(name);

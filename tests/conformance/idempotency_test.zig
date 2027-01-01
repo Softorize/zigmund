@@ -81,3 +81,48 @@ test "etag middleware answers conditional GETs with 304" {
     try std.testing.expectEqual(std.http.Status.not_modified, second.status);
     try std.testing.expectEqual(@as(usize, 0), second.body.len);
 }
+
+fn createdWithLocation(req: *zigmund.Request, allocator: std.mem.Allocator) !zigmund.Response {
+    _ = req;
+    _ = charges.fetchAdd(1, .monotonic);
+    var response = (try zigmund.Response.json(allocator, .{ .id = 7 })).withStatus(.created);
+    try response.setHeader(allocator, "location", "/orders/7");
+    return response;
+}
+
+test "replays keep content type and headers, and survive request teardown" {
+    charges.store(0, .monotonic);
+    var app = try zigmund.App.init(std.testing.allocator, .{ .title = "t", .version = "1" });
+    defer app.deinit();
+    try app.addMiddleware(zigmund.idempotencyMw(std.testing.allocator, .{}));
+    try app.post("/orders", createdWithLocation, .{});
+    var client = zigmund.TestClient.init(std.testing.allocator, &app);
+    defer client.deinit();
+    var first = try client.requestWithHeaders(.POST, "/orders", "{}", &.{.{ .name = "idempotency-key", .value = "o-1" }});
+    defer first.deinit(std.testing.allocator);
+    var replay = try client.requestWithHeaders(.POST, "/orders", "{}", &.{.{ .name = "idempotency-key", .value = "o-1" }});
+    defer replay.deinit(std.testing.allocator);
+    try std.testing.expectEqualStrings("application/json", replay.content_type);
+    try std.testing.expectEqualStrings("/orders/7", replay.header("location").?);
+    try std.testing.expectEqual(@as(u32, 1), charges.load(.monotonic));
+}
+
+test "middleware rejections behind idempotency are not stored" {
+    charges.store(0, .monotonic);
+    var app = try zigmund.App.init(std.testing.allocator, .{ .title = "t", .version = "1" });
+    defer app.deinit();
+    try app.addMiddleware(zigmund.idempotencyMw(std.testing.allocator, .{}));
+    try app.addMiddleware(zigmund.rateLimitMw(std.testing.allocator, .{ .max_requests = 1, .window_seconds = 60 }));
+    try app.post("/charges", chargeHandler, .{});
+    var client = zigmund.TestClient.init(std.testing.allocator, &app);
+    defer client.deinit();
+    var a = try post(&client, "other", "{}");
+    defer a.deinit(std.testing.allocator);
+    var limited = try post(&client, "k-429", "{}");
+    defer limited.deinit(std.testing.allocator);
+    try std.testing.expectEqual(std.http.Status.too_many_requests, limited.status);
+    // The 429 was not stored under k-429: the key is free again (not 409/replay).
+    var again = try post(&client, "k-429", "{}");
+    defer again.deinit(std.testing.allocator);
+    try std.testing.expect(!hasHeader(&again, "idempotent-replayed"));
+}

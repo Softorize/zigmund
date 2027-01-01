@@ -146,6 +146,22 @@ pub fn jsonSchemaLiteral(comptime T: type) []const u8 {
     return comptime jsonSchemaLiteralDepth(T, 0);
 }
 
+/// JSON string literal for a comptime name (field or enum tag); escapes `"`
+/// and `\\` so quoted identifiers like `@"a\"b"` still produce valid JSON.
+fn jsonName(comptime name: []const u8) []const u8 {
+    comptime {
+        var out: []const u8 = "\"";
+        for (name) |c| {
+            out = out ++ switch (c) {
+                '"' => "\\\"",
+                '\\' => "\\\\",
+                else => &[_]u8{c},
+            };
+        }
+        return out ++ "\"";
+    }
+}
+
 fn jsonSchemaLiteralDepth(comptime T: type, comptime depth: usize) []const u8 {
     @setEvalBranchQuota(100_000);
     if (depth > 8) return "{}";
@@ -159,7 +175,7 @@ fn jsonSchemaLiteralDepth(comptime T: type, comptime depth: usize) []const u8 {
         .@"enum" => |info| blk: {
             var out: []const u8 = "{\"type\":\"string\",\"enum\":[";
             for (info.fields, 0..) |field, idx| {
-                out = out ++ (if (idx == 0) "" else ",") ++ "\"" ++ field.name ++ "\"";
+                out = out ++ (if (idx == 0) "" else ",") ++ jsonName(field.name);
             }
             break :blk out ++ "]}";
         },
@@ -173,9 +189,9 @@ fn jsonSchemaLiteralDepth(comptime T: type, comptime depth: usize) []const u8 {
             var props: []const u8 = "";
             var required: []const u8 = "";
             for (info.fields, 0..) |field, idx| {
-                props = props ++ (if (idx == 0) "" else ",") ++ "\"" ++ field.name ++ "\":" ++ jsonSchemaLiteralDepth(field.type, depth + 1);
+                props = props ++ (if (idx == 0) "" else ",") ++ jsonName(field.name) ++ ":" ++ jsonSchemaLiteralDepth(field.type, depth + 1);
                 if (field.default_value_ptr == null and @typeInfo(field.type) != .optional) {
-                    required = required ++ (if (required.len == 0) "" else ",") ++ "\"" ++ field.name ++ "\"";
+                    required = required ++ (if (required.len == 0) "" else ",") ++ jsonName(field.name);
                 }
             }
             var out: []const u8 = "{\"type\":\"object\",\"properties\":{" ++ props ++ "}";
@@ -203,6 +219,13 @@ fn needsRichSchemaChild(comptime T: type) bool {
         .pointer => |ptr| ptr.size == .slice and ptr.child != u8,
         else => false,
     };
+}
+
+test "jsonSchemaLiteral escapes quoted identifiers" {
+    const Odd = struct { @"a\"b": u8 };
+    const parsed = try std.json.parseFromSlice(std.json.Value, std.testing.allocator, jsonSchemaLiteral(Odd), .{});
+    defer parsed.deinit();
+    try std.testing.expect(parsed.value.object.get("properties").?.object.get("a\"b") != null);
 }
 
 test "jsonSchemaLiteral renders nested, nullable and enum types" {

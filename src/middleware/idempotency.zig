@@ -24,9 +24,14 @@ pub const IdempotencyOptions = struct {
     max_body_bytes: usize = 1024 * 1024,
     /// Reject unsafe requests that carry no key with `400`.
     require_key: bool = false,
+    /// How long a request may hold a key "in progress" before a retry is
+    /// allowed to take it over (covers lost responses / crashed handlers).
+    in_progress_lease_seconds: i64 = 60,
     /// Scope keys per caller, e.g. by API key or user id. Defaults to none.
     scope_func: ?*const fn (*Request) []const u8 = null,
 };
+
+const StoredHeader = struct { name: []u8, value: []u8 };
 
 const Entry = struct {
     fingerprint: u64,
@@ -35,7 +40,16 @@ const Entry = struct {
     status: std.http.Status = .ok,
     content_type: []u8 = &.{},
     body: []u8 = &.{},
+    headers: []StoredHeader = &.{},
 };
+
+/// Headers that describe the connection or this particular delivery, not the
+/// stored result.
+fn isReplayableHeader(name: []const u8) bool {
+    const skip = [_][]const u8{ "connection", "keep-alive", "transfer-encoding", "content-length", "idempotent-replayed", "date", "x-request-id", "x-correlation-id", "traceresponse" };
+    for (skip) |s| if (std.ascii.eqlIgnoreCase(s, name)) return false;
+    return true;
+}
 
 const State = struct {
     allocator: std.mem.Allocator,
@@ -46,6 +60,11 @@ const State = struct {
     fn freeEntry(self: *State, key: []const u8, entry: Entry) void {
         self.allocator.free(entry.content_type);
         self.allocator.free(entry.body);
+        for (entry.headers) |h| {
+            self.allocator.free(h.name);
+            self.allocator.free(h.value);
+        }
+        self.allocator.free(entry.headers);
         self.allocator.free(key);
     }
 
@@ -124,7 +143,8 @@ fn requestHookWithContext(req: *Request, allocator: std.mem.Allocator, context: 
     defer state.mutex.unlock();
 
     if (state.entries.getPtr(scoped)) |entry| {
-        if (now - entry.created_at >= state.options.ttl_seconds) {
+        const lease_expired = entry.in_progress and now - entry.created_at >= state.options.in_progress_lease_seconds;
+        if (now - entry.created_at >= state.options.ttl_seconds or lease_expired) {
             state.removeLocked(scoped);
         } else if (entry.fingerprint != fingerprint) {
             problem(req, .unprocessable_entity, "{\"detail\":\"Idempotency-Key was already used with a different request payload\"}");
@@ -133,17 +153,17 @@ fn requestHookWithContext(req: *Request, allocator: std.mem.Allocator, context: 
             problem(req, .conflict, "{\"detail\":\"A request with this Idempotency-Key is still being processed\"}");
             return;
         } else {
-            // Replay: copies are owned by the response.
+            // Replay: every byte is copied into memory owned by the response,
+            // so it outlives both this request and the store entry.
+            var response: Response = .{ .status = entry.status };
+            errdefer response.deinit(allocator);
             const body = try allocator.dupe(u8, entry.body);
-            errdefer allocator.free(body);
-            var response: Response = .{
-                .status = entry.status,
-                .body = body,
-                .owned_body = body,
-                .content_type = "application/octet-stream",
-            };
-            // content_type must outlive the entry; keep it in the request arena.
-            response.content_type = try req.arena.allocator().dupe(u8, entry.content_type);
+            response.body = body;
+            response.owned_body = body;
+            const content_type = try allocator.dupe(u8, entry.content_type);
+            response.content_type = content_type;
+            response.owned_content_type = content_type;
+            for (entry.headers) |h| try response.setHeader(allocator, h.name, h.value);
             try response.setHeader(allocator, "idempotent-replayed", "true");
             req.respondEarly(response);
             return;
@@ -170,15 +190,49 @@ fn responseHookWithContext(req: *Request, response: *Response, allocator: std.me
     defer state.mutex.unlock();
     const entry = state.entries.getPtr(scoped) orelse return;
 
-    const storable = response.stream == null and
-        @intFromEnum(response.status) < 500 and
+    // Deadline 504: the handler's side effects may have happened. Keep the key
+    // locked until its lease expires instead of inviting a duplicate retry.
+    if (req.deadline_exceeded) return;
+
+    const retryable_status = switch (response.status) {
+        .request_timeout, .conflict, .too_many_requests => true,
+        else => @intFromEnum(response.status) >= 500,
+    };
+    // Only results the route handler produced are stored: rejections by
+    // later middleware (auth, rate limit, CSRF) must not be replayed.
+    const storable = req.handler_ran and !retryable_status and
+        response.stream == null and
         response.body.len <= state.options.max_body_bytes;
     if (!storable) {
         state.removeLocked(scoped); // let the client retry
         return;
     }
-    entry.body = try state.allocator.dupe(u8, response.body);
-    entry.content_type = try state.allocator.dupe(u8, response.content_type);
+
+    var headers: std.ArrayList(StoredHeader) = .empty;
+    errdefer {
+        for (headers.items) |h| {
+            state.allocator.free(h.name);
+            state.allocator.free(h.value);
+        }
+        headers.deinit(state.allocator);
+    }
+    for (response.headers.items) |h| {
+        if (!isReplayableHeader(h.name)) continue;
+        const name = try state.allocator.dupe(u8, h.name);
+        errdefer state.allocator.free(name);
+        const value = try state.allocator.dupe(u8, h.value);
+        errdefer state.allocator.free(value);
+        try headers.append(state.allocator, .{ .name = name, .value = value });
+    }
+    const body = try state.allocator.dupe(u8, response.body);
+    errdefer state.allocator.free(body);
+    const content_type = try state.allocator.dupe(u8, response.content_type);
+    errdefer state.allocator.free(content_type);
+    const stored_headers = try headers.toOwnedSlice(state.allocator);
+    // Commit all-or-nothing so an OOM never leaves a half-filled entry.
+    entry.body = body;
+    entry.content_type = content_type;
+    entry.headers = stored_headers;
     entry.status = response.status;
     entry.in_progress = false;
 }

@@ -43,6 +43,7 @@ fn requestHookWithContext(req: *Request, allocator: std.mem.Allocator, context: 
 
     // Already HTTPS? Only trust the scheme resolved from *trusted* proxy
     // headers (see ServerConfig.trusted_proxy_headers), never the raw header.
+    if (req.tls_connection) return; // TLS terminated by this server
     if (req.dependency("zigmund.proxy.proto")) |proto| {
         if (std.ascii.eqlIgnoreCase(proto, "https")) return;
     }
@@ -124,6 +125,9 @@ fn stripPort(host: []const u8) []const u8 {
 }
 
 /// Create a Middleware struct ready to register with the app.
+/// Behind a TLS-terminating proxy, enable `ServerConfig.trusted_proxy_headers`
+/// (ideally with `trusted_proxy_cidrs`) so `X-Forwarded-Proto: https` is
+/// honoured; otherwise every request is redirected.
 pub fn middleware(allocator: std.mem.Allocator, config: HttpsRedirectConfig) App.Middleware {
     const state = HttpsRedirectState.init(allocator, config) catch @panic("failed to initialize https_redirect middleware");
     return .{

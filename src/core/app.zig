@@ -537,6 +537,14 @@ pub const App = struct {
         defer self.active_server_cfg = null;
 
         self.emitStartupConfigAudit(cfg);
+        if (cfg.tls == null and !cfg.trusted_proxy_headers) {
+            for (self.middleware.items) |entry| {
+                if (std.mem.eql(u8, entry.name, "https_redirect")) {
+                    std.log.warn("https_redirect is enabled on a plain-HTTP listener without trusted_proxy_headers: every request will be redirected (enable trusted_proxy_headers behind a TLS-terminating proxy)", .{});
+                    break;
+                }
+            }
+        }
         try self.runStartupLifecycle();
 
         const signals_registered = cfg.install_signal_handlers and runtime.signals.register(&self.shutdown_requested);
@@ -678,6 +686,7 @@ pub const App = struct {
     }
 
     fn detachResponseBody(allocator: std.mem.Allocator, response: *Response) !void {
+        try response.ownContentType(allocator);
         if (response.stream != null) return response.bufferStream(allocator);
         if (response.owned_body != null or response.body.len == 0) return;
         const copy = try allocator.dupe(u8, response.body);
@@ -782,6 +791,7 @@ pub const App = struct {
             return;
         };
         self.seedProxyContext(&req);
+        req.tls_connection = if (self.active_server_cfg) |cfg| cfg.tls != null else false;
 
         if (raw_request.upgradeRequested() == .websocket) {
             const original_path = req.path;
@@ -1562,6 +1572,7 @@ pub const App = struct {
     }
 
     fn executeHttpRouteDirect(self: *App, route: *const router_mod.HttpRoute, req: *Request) anyerror!Response {
+        req.handler_ran = true;
         if (route.wrapper) |wrapper| {
             return wrapper(req, route.handler, self.allocator);
         }
@@ -1595,21 +1606,34 @@ pub const App = struct {
         const io = zio.get();
         var task: DeadlineTask = .{ .app = self, .route = route, .req = req };
         var future = io.concurrent(DeadlineTask.run, .{&task}) catch {
-            // No spare concurrency: fall back to running inline.
+            // No spare concurrency: run inline, but say so; deadlines are not
+            // enforced for this request.
+            std.log.warn("deadline not enforced for {s}: no concurrency available", .{req.path});
             return self.executeHttpRouteDirect(route, req);
         };
-        const timeout: std.Io.Timeout = .{ .duration = .{
-            .raw = .fromMilliseconds(@intCast(budget_ms)),
-            .clock = .awake,
-        } };
-        task.done.waitTimeout(io, timeout) catch {
-            future.cancel(io);
-            if (task.result) |produced| {
-                var discarded = produced;
-                discarded.deinit(self.allocator);
-            } else |_| {}
-            std.log.warn("request exceeded its {d}ms deadline: {s}", .{ budget_ms, req.path });
-            return Response.text(req.deadline_message).withStatus(.gateway_timeout);
+        zio.waitEvent(&task.done, budget_ms) catch |err| switch (err) {
+            error.Canceled => {
+                // We ourselves are being canceled (e.g. shutdown): stop the
+                // handler and propagate.
+                future.cancel(io);
+                if (task.result) |produced| {
+                    var discarded = produced;
+                    discarded.deinit(self.allocator);
+                } else |_| {}
+                io.recancel();
+                return error.Canceled;
+            },
+            error.Timeout => {
+                future.cancel(io);
+                // The handler may have finished while cancelation was being
+                // delivered: prefer its real result over a 504.
+                if (task.result) |produced| return produced else |handler_err| {
+                    if (handler_err != error.Canceled) return handler_err;
+                }
+                req.deadline_exceeded = true;
+                std.log.warn("request exceeded its {d}ms deadline: {s}", .{ budget_ms, req.path });
+                return Response.text(req.deadline_message).withStatus(.gateway_timeout);
+            },
         };
         future.await(io);
         return task.result;

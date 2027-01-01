@@ -17,6 +17,9 @@ const CheckTask = struct {
 
 /// Runs every check concurrently, each bounded by `timeout_ms`; a check that
 /// does not finish in time is canceled and reported as `error.Timeout`.
+/// Cancelation takes effect at the check's next `std.Io` call; a check stuck
+/// in blocking C I/O (e.g. a driver without timeouts) delays the probe until
+/// it returns, so give such clients their own socket timeouts.
 fn runChecks(allocator: std.mem.Allocator, checks: []const HealthCheckEntry, timeout_ms: u64) ![]anyerror!void {
     const io = zio.get();
     const tasks = try allocator.alloc(CheckTask, checks.len);
@@ -31,12 +34,15 @@ fn runChecks(allocator: std.mem.Allocator, checks: []const HealthCheckEntry, tim
         futures[i] = io.concurrent(CheckTask.run, .{&tasks[i]}) catch null;
         if (futures[i] == null) tasks[i].run(); // no spare concurrency: run inline
     }
-    const deadline = std.Io.Clock.Timestamp.fromNow(io, .{ .raw = .fromMilliseconds(@intCast(timeout_ms)), .clock = .awake });
+    const started = zio.monotonicNs();
     for (tasks, 0..) |*task, i| {
         if (futures[i]) |*future| {
-            task.done.waitTimeout(io, .{ .deadline = deadline }) catch {
+            const elapsed_ms = (zio.monotonicNs() - started) / std.time.ns_per_ms;
+            const remaining = if (elapsed_ms >= timeout_ms) 0 else timeout_ms - elapsed_ms;
+            zio.waitEvent(&task.done, remaining) catch {
+                const finished_in_time = task.done.isSet();
                 future.cancel(io);
-                results[i] = error.Timeout;
+                results[i] = if (finished_in_time) task.result else error.Timeout;
                 continue;
             };
             future.await(io);

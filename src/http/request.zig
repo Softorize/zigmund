@@ -115,6 +115,13 @@ pub const Request = struct {
     /// Response middleware still runs on it.
     early_response: ?Response = null,
     multipart_cache: ?[]const MultipartPart = null,
+    /// Set once the route handler was invoked (vs. middleware/framework answers).
+    handler_ran: bool = false,
+    /// Set when the handler exceeded its deadline and a 504 was returned; the
+    /// handler's side effects may or may not have happened.
+    deadline_exceeded: bool = false,
+    /// True when the connection was TLS-terminated by this server.
+    tls_connection: bool = false,
     /// Handler time budget set by `timeoutMw`; enforced with cancelation.
     deadline_ms: ?u64 = null,
     deadline_message: []const u8 = "Request timeout",

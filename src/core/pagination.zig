@@ -77,10 +77,10 @@ pub fn response(allocator: std.mem.Allocator, req: *const Request, items: anytyp
     errdefer out.deinit(allocator);
 
     const count = items.len;
-    const has_next = if (total) |t| page.offset + count < t else count == page.limit;
+    const has_next = if (total) |t| page.offset +| count < t else count == page.limit;
     var links: std.ArrayList(u8) = .empty;
     defer links.deinit(allocator);
-    if (has_next) try appendLink(allocator, &links, req, page, page.offset + page.limit, "next");
+    if (has_next) try appendLink(allocator, &links, req, page, page.offset +| page.limit, "next");
     if (page.offset > 0) {
         const prev = if (page.offset > page.limit) page.offset - page.limit else 0;
         try appendLink(allocator, &links, req, page, prev, "prev");
@@ -93,18 +93,39 @@ pub fn response(allocator: std.mem.Allocator, req: *const Request, items: anytyp
     return out;
 }
 
+/// Appends `bytes`, percent-encoding everything except RFC 3986 unreserved
+/// characters and the delimiters in `keep`. Neutralizes `<`, `>`, `"`, `;`,
+/// `,` and whitespace, so attacker-controlled paths cannot inject Link entries.
+fn appendEncoded(allocator: std.mem.Allocator, out: *std.ArrayList(u8), bytes: []const u8, keep: []const u8) !void {
+    for (bytes) |c| {
+        const unreserved = std.ascii.isAlphanumeric(c) or c == '-' or c == '.' or c == '_' or c == '~';
+        if (unreserved or std.mem.indexOfScalar(u8, keep, c) != null) {
+            try out.append(allocator, c);
+        } else if (c == '%' and keep.len != 0) {
+            // Keep existing escapes in already-encoded request targets.
+            try out.append(allocator, c);
+        } else {
+            try out.print(allocator, "%{X:0>2}", .{c});
+        }
+    }
+}
+
 fn appendLink(allocator: std.mem.Allocator, links: *std.ArrayList(u8), req: *const Request, page: Page, offset: u64, rel: []const u8) !void {
     if (links.items.len != 0) try links.appendSlice(allocator, ", ");
-    try links.print(allocator, "<{s}?", .{req.path});
+    // The original target keeps root_path/mount prefixes that `req.path`
+    // drops while the handler runs.
+    const target_path = req.target[0 .. std.mem.indexOfScalar(u8, req.target, '?') orelse req.target.len];
+    try links.append(allocator, '<');
+    try appendEncoded(allocator, links, target_path, "/%");
+    try links.append(allocator, '?');
     // Preserve other query parameters (filters, sort) in the link.
     var it = std.mem.splitScalar(u8, req.query, '&');
     while (it.next()) |pair| {
         if (pair.len == 0) continue;
         const name = pair[0 .. std.mem.indexOfScalar(u8, pair, '=') orelse pair.len];
         if (std.mem.eql(u8, name, page.limit_param) or std.mem.eql(u8, name, page.offset_param)) continue;
-        // Raw query text: only pass through characters valid in a URI.
-        for (pair) |c| if (c == '>' or c == '<' or c == '"' or c == '\r' or c == '\n' or c == ' ') return error.InvalidQuery;
-        try links.print(allocator, "{s}&", .{pair});
+        try appendEncoded(allocator, links, pair, "=%+");
+        try links.append(allocator, '&');
     }
     try links.print(allocator, "{s}={d}&{s}={d}>; rel=\"{s}\"", .{ page.offset_param, offset, page.limit_param, page.limit, rel });
 }
@@ -127,4 +148,17 @@ test "pagination links and validation" {
     var bad = try Request.initSynthetic(std.testing.allocator, .GET, "/orders?limit=5000", "");
     defer bad.deinit();
     try std.testing.expectError(error.ValidationFailed, params(&bad, .{}));
+}
+
+test "pagination links cannot be injected and survive huge offsets" {
+    var req = try Request.initSynthetic(std.testing.allocator, .GET, "/u/x%3E;rel=%22preload%22?q=a%22b&offset=18446744073709551615", "");
+    defer req.deinit();
+    const page = try params(&req, .{});
+    const items = [_]u8{1};
+    var resp = try response(std.testing.allocator, &req, items[0..], null, page);
+    defer resp.deinit(std.testing.allocator);
+    if (resp.header("link")) |link| {
+        try std.testing.expect(std.mem.indexOf(u8, link, "\"preload\"") == null);
+        try std.testing.expectEqual(@as(usize, 1), std.mem.count(u8, link, ">;"));
+    }
 }

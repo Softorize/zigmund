@@ -123,7 +123,7 @@ pub const JobQueue = struct {
     fn workerLoop(self: *JobQueue) void {
         while (true) {
             self.mutex.lock();
-            while (self.jobs.len == 0 and !self.closed) self.cond.timedWait(&self.mutex, 50 * std.time.ns_per_ms) catch {};
+            while (self.jobs.len == 0 and !self.closed) self.cond.wait(&self.mutex);
             var job = self.jobs.popFront() orelse {
                 self.mutex.unlock();
                 return; // closed and drained

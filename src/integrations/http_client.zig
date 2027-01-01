@@ -91,9 +91,11 @@ pub const HttpClient = struct {
             try self.allocator.dupe(u8, path_or_url);
         defer self.allocator.free(url);
 
+        // Caller headers (Authorization, API keys, cookies) are "privileged":
+        // std.http.Client strips them when a redirect leaves the origin.
+        // Only trace-context headers are sent as plain extra headers.
         var headers: std.ArrayList(std.http.Header) = .empty;
         defer headers.deinit(self.allocator);
-        try headers.appendSlice(self.allocator, opts.headers);
         if (ctx) |inbound| {
             if (inbound.dependency("traceparent_out")) |tp| try headers.append(self.allocator, .{ .name = "traceparent", .value = tp });
             if (inbound.dependency("tracestate")) |ts| try headers.append(self.allocator, .{ .name = "tracestate", .value = ts });
@@ -114,7 +116,7 @@ pub const HttpClient = struct {
                 .bad_gateway, .service_unavailable, .gateway_timeout => true,
                 else => false,
             } else |err| switch (err) {
-                error.Timeout, error.OutOfMemory => false,
+                error.Timeout, error.OutOfMemory, error.ResponseTooLarge, error.Canceled => false,
                 else => true,
             };
             if (!retryable or attempt_no >= max_attempts) {
@@ -150,13 +152,22 @@ pub const HttpClient = struct {
         const io = zio.get();
         const timeout_ms = opts.timeout_ms orelse self.options.timeout_ms;
         var task: Attempt = .{ .client = self, .method = method, .url = url, .headers = headers, .opts = opts };
-        var future = io.concurrent(Attempt.run, .{&task}) catch return self.fetchOnce(method, url, headers, opts);
-        task.done.waitTimeout(io, .{ .duration = .{ .raw = .fromMilliseconds(@intCast(timeout_ms)), .clock = .awake } }) catch {
+        var future = io.concurrent(Attempt.run, .{&task}) catch {
+            std.log.warn("http client timeout not enforced: no concurrency available", .{});
+            return self.fetchOnce(method, url, headers, opts);
+        };
+        zio.waitEvent(&task.done, timeout_ms) catch |err| {
             future.cancel(io);
             if (task.result) |r| {
+                // Finished while cancelation was being delivered: keep it.
+                if (err == error.Timeout) return r;
                 var discarded = r;
                 discarded.deinit();
             } else |_| {}
+            if (err == error.Canceled) {
+                io.recancel();
+                return error.Canceled;
+            }
             return error.Timeout;
         };
         future.await(io);
@@ -164,9 +175,9 @@ pub const HttpClient = struct {
     }
 
     fn fetchOnce(self: *HttpClient, method: std.http.Method, url: []const u8, headers: []const std.http.Header, opts: SendOptions) anyerror!ClientResponse {
-        var body: std.Io.Writer.Allocating = .init(self.allocator);
-        errdefer body.deinit();
-        const result = try self.inner.fetch(.{
+        var body: CappedWriter = .init(self.allocator, self.options.max_response_bytes);
+        defer body.deinit();
+        const result = self.inner.fetch(.{
             .location = .{ .url = url },
             .method = method,
             .payload = opts.body,
@@ -176,13 +187,61 @@ pub const HttpClient = struct {
                 .content_type = if (opts.content_type) |ct| .{ .override = ct } else .default,
             },
             .extra_headers = headers,
-        });
-        if (body.written().len > self.options.max_response_bytes) return error.ResponseTooLarge;
+            .privileged_headers = opts.headers,
+        }) catch |err| {
+            if (body.overflowed) return error.ResponseTooLarge;
+            return err;
+        };
+        if (body.overflowed) return error.ResponseTooLarge;
         return .{
             .allocator = self.allocator,
             .status = result.status,
-            .body = try body.toOwnedSlice(),
+            .body = try body.list.toOwnedSlice(self.allocator),
             .attempts = 1,
         };
+    }
+};
+
+/// Response sink that fails as soon as the body exceeds `limit` bytes, so a
+/// hostile upstream cannot make us buffer an unbounded body.
+const CappedWriter = struct {
+    allocator: std.mem.Allocator,
+    limit: usize,
+    list: std.ArrayList(u8) = .empty,
+    overflowed: bool = false,
+    writer: std.Io.Writer,
+
+    const vtable: std.Io.Writer.VTable = .{ .drain = drain };
+
+    fn init(allocator: std.mem.Allocator, limit: usize) CappedWriter {
+        return .{ .allocator = allocator, .limit = limit, .writer = .{ .vtable = &vtable, .buffer = &.{} } };
+    }
+
+    fn deinit(self: *CappedWriter) void {
+        self.list.deinit(self.allocator);
+    }
+
+    fn append(self: *CappedWriter, bytes: []const u8) std.Io.Writer.Error!void {
+        if (self.list.items.len + bytes.len > self.limit) {
+            self.overflowed = true;
+            return error.WriteFailed;
+        }
+        self.list.appendSlice(self.allocator, bytes) catch return error.WriteFailed;
+    }
+
+    fn drain(w: *std.Io.Writer, data: []const []const u8, splat: usize) std.Io.Writer.Error!usize {
+        const self: *CappedWriter = @alignCast(@fieldParentPtr("writer", w));
+        var written: usize = 0;
+        for (data[0 .. data.len - 1]) |chunk| {
+            try self.append(chunk);
+            written += chunk.len;
+        }
+        const pattern = data[data.len - 1];
+        var i: usize = 0;
+        while (i < splat) : (i += 1) {
+            try self.append(pattern);
+            written += pattern.len;
+        }
+        return written;
     }
 };
