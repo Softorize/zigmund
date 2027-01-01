@@ -123,6 +123,8 @@ pub fn build(b: *std.Build) void {
         "tests/conformance/http_semantics_test.zig",
         "tests/conformance/streaming_test.zig",
         "tests/conformance/body_validation_test.zig",
+        "tests/conformance/idempotency_test.zig",
+        "tests/conformance/http_client_test.zig",
         "tests/parity/matrix_test.zig",
         "tests/perf/smoke_test.zig",
         "tests/perf/microbench_test.zig",
