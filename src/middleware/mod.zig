@@ -27,3 +27,7 @@ pub const TrustedHostConfig = trusted_host.TrustedHostConfig;
 pub const security_headers = @import("security_headers.zig");
 pub const SecurityHeadersConfig = security_headers.SecurityHeadersConfig;
 pub const HstsOptions = security_headers.HstsOptions;
+pub const idempotency = @import("idempotency.zig");
+pub const IdempotencyOptions = idempotency.IdempotencyOptions;
+pub const etag = @import("etag.zig");
+pub const EtagOptions = etag.EtagOptions;

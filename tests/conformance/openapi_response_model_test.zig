@@ -53,7 +53,7 @@ test "openapi emits response schema for response_model" {
     try std.testing.expect(std.mem.indexOf(u8, doc, "\"responses\"") != null);
     try std.testing.expect(std.mem.indexOf(u8, doc, "\"id\":{\"type\":\"integer\",\"format\":\"int32\"}") != null);
     try std.testing.expect(std.mem.indexOf(u8, doc, "\"name\":{\"type\":\"string\"}") != null);
-    try std.testing.expect(std.mem.indexOf(u8, doc, "\"meta\":{\"type\":\"object\",\"properties\":{\"active\":{\"type\":\"boolean\"}},\"required\":[\"active\"]}") != null);
+    try std.testing.expect(std.mem.indexOf(u8, doc, "\"meta\":{\"anyOf\":[{\"type\":\"object\",\"properties\":{\"active\":{\"type\":\"boolean\"}},\"required\":[\"active\"]},{\"type\":\"null\"}]}") != null);
     try std.testing.expect(std.mem.indexOf(u8, doc, "\"required\":[\"id\",\"name\"]") != null);
 
     try std.testing.expect(std.mem.indexOf(u8, doc, "\"/items\"") != null);

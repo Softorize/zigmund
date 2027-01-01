@@ -68,6 +68,8 @@ pub const Response = struct {
     status: std.http.Status = .ok,
     body: []const u8 = "",
     stream: ?BodyStream = null,
+    /// Set when `content_type` was allocated for this response (freed in deinit).
+    owned_content_type: ?[]u8 = null,
     content_type: []const u8 = "text/plain; charset=utf-8",
     headers: std.ArrayListUnmanaged(std.http.Header) = .empty,
     owned_body: ?[]u8 = null,
@@ -480,7 +482,20 @@ pub const Response = struct {
         return "application/json";
     }
 
+    /// Copy `content_type` into `allocator` so the response no longer
+    /// borrows it (e.g. from request memory).
+    pub fn ownContentType(self: *Response, allocator: std.mem.Allocator) !void {
+        if (self.owned_content_type != null) return;
+        const copy = try allocator.dupe(u8, self.content_type);
+        self.content_type = copy;
+        self.owned_content_type = copy;
+    }
+
     pub fn deinit(self: *Response, allocator: std.mem.Allocator) void {
+        if (self.owned_content_type) |ct| {
+            allocator.free(ct);
+            self.owned_content_type = null;
+        }
         if (self.stream) |stream| {
             if (stream.deinit_fn) |f| f(stream.context, allocator);
             self.stream = null;

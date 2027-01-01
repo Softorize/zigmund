@@ -26,6 +26,7 @@ DependsCacheScope
 DependsOptions
 DocsTheme
 Duration
+EtagOptions
 File
 FileOptions
 Form
@@ -43,11 +44,14 @@ HeaderOptions
 HealthCheckEntry
 HealthCheckFn
 HstsOptions
+HttpClient
 HttpsRedirectConfig
+IdempotencyOptions
 InMemoryStore
 IncludeRouterOptions
 JinjaEngine
 JinjaValue
+JobQueue
 JwtValidationOptions
 Middleware
 NamedSecurityScheme
@@ -110,6 +114,7 @@ TlsClientAuth
 TlsConfig
 TlsProtocolVersion
 TrustedHostConfig
+TtlCache
 UploadFile
 Uuid
 VerifiedHS256Bearer
@@ -121,6 +126,7 @@ WebSocketSession
 bearerTokenFromHeader
 cli
 compressionMw
+config
 contentNegotiationMw
 core
 corsMw
@@ -128,10 +134,15 @@ csrfMw
 decodeBasicCredentials
 deps
 docs_ui
+etagMw
 http
+http_client
 httpsRedirectMw
+idempotencyMw
 integrations
+jobs
 jsonableEncode
+loadConfig
 loadSettings
 loadSettingsFromEnvMap
 mountGraphQl
@@ -140,6 +151,7 @@ mountVersionedRouters
 mw
 negotiateContentType
 openapi
+pagination
 params
 parseAuthorizationHeader
 parseScopesRawAlloc

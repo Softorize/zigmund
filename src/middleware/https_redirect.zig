@@ -8,7 +8,21 @@ pub const HttpsRedirectConfig = struct {
     redirect_status: std.http.Status = .temporary_redirect,
     /// Port to redirect to (null = omit port, use default 443).
     https_port: ?u16 = null,
+    /// Canonical host to redirect to. When null, the request Host is used,
+    /// but only if it is a syntactically valid host name and (when set)
+    /// listed in `allowed_hosts`. Prevents Host-header open redirects.
+    redirect_host: ?[]const u8 = null,
+    allowed_hosts: []const []const u8 = &.{},
 };
+
+fn isValidHostName(host: []const u8) bool {
+    if (host.len == 0 or host.len > 253) return false;
+    for (host) |c| switch (c) {
+        'a'...'z', 'A'...'Z', '0'...'9', '-', '.', '[', ']', ':' => {},
+        else => return false,
+    };
+    return true;
+}
 
 const HttpsRedirectState = struct {
     config: HttpsRedirectConfig,
@@ -27,16 +41,26 @@ const HttpsRedirectState = struct {
 fn requestHookWithContext(req: *Request, allocator: std.mem.Allocator, context: ?*anyopaque) !void {
     const state = contextToState(context) orelse return;
 
-    // Check if the request is already HTTPS via X-Forwarded-Proto header.
-    if (req.header("x-forwarded-proto")) |proto| {
+    // Already HTTPS? Only trust the scheme resolved from *trusted* proxy
+    // headers (see ServerConfig.trusted_proxy_headers), never the raw header.
+    if (req.tls_connection) return; // TLS terminated by this server
+    if (req.dependency("zigmund.proxy.proto")) |proto| {
         if (std.ascii.eqlIgnoreCase(proto, "https")) return;
     }
 
-    // Build the redirect URL: "https://" + host + path + query
-    const host_raw = req.header("host") orelse return;
-
-    // Strip any existing port from the host (handles IPv6 bracket notation).
-    const host = stripPort(host_raw);
+    const host = if (state.config.redirect_host) |canonical| canonical else blk: {
+        const host_raw = req.header("host") orelse return;
+        // Strip any existing port from the host (handles IPv6 bracket notation).
+        const stripped = stripPort(host_raw);
+        if (!isValidHostName(stripped)) return rejectInvalidHost(req);
+        if (state.config.allowed_hosts.len != 0) {
+            for (state.config.allowed_hosts) |allowed| {
+                if (std.ascii.eqlIgnoreCase(allowed, stripped)) break :blk stripped;
+            }
+            return rejectInvalidHost(req);
+        }
+        break :blk stripped;
+    };
 
     // Build the URL into a stack buffer to avoid allocation.
     var buf: [4096]u8 = undefined;
@@ -63,6 +87,12 @@ fn responseHookWithContext(
     _ = response;
     _ = allocator;
     _ = context;
+}
+
+fn rejectInvalidHost(req: *Request) void {
+    var response = Response.text("Invalid host header").withStatus(.bad_request);
+    response.content_type = "text/plain";
+    req.respondEarly(response);
 }
 
 fn deinitContext(context: ?*anyopaque, allocator: std.mem.Allocator) void {
@@ -95,6 +125,9 @@ fn stripPort(host: []const u8) []const u8 {
 }
 
 /// Create a Middleware struct ready to register with the app.
+/// Behind a TLS-terminating proxy, enable `ServerConfig.trusted_proxy_headers`
+/// (ideally with `trusted_proxy_cidrs`) so `X-Forwarded-Proto: https` is
+/// honoured; otherwise every request is redirected.
 pub fn middleware(allocator: std.mem.Allocator, config: HttpsRedirectConfig) App.Middleware {
     const state = HttpsRedirectState.init(allocator, config) catch @panic("failed to initialize https_redirect middleware");
     return .{

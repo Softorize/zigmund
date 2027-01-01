@@ -174,3 +174,43 @@ test "app-scoped dependency cache is reused across requests" {
 
     try std.testing.expectEqual(@as(usize, 1), app_scope_resolver_calls);
 }
+
+fn tenantHostResolver(req: *zigmund.Request, allocator: std.mem.Allocator) !?[]const u8 {
+    _ = req;
+    _ = allocator;
+    return "tenant.internal";
+}
+
+fn hostHandler(req: *zigmund.Request, allocator: std.mem.Allocator) !zigmund.Response {
+    return zigmund.Response.json(allocator, .{ .host = req.dependency("host") orelse "" });
+}
+
+test "undeclared prerequisites are resolved on demand from the registry" {
+    resetOrderEvents();
+    var app = try zigmund.App.init(std.testing.allocator, .{ .title = "t", .version = "1" });
+    defer app.deinit();
+    try app.addDependency("auth", authResolver);
+    try app.addDependency("audit", auditResolver);
+    // "auth" is not listed on the route; it is pulled in via depends_on.
+    try app.get("/audit", orderedHandler, .{
+        .dependencies = &.{.{ .name = "audit", .depends_on = &.{"auth"} }},
+    });
+    var client = zigmund.TestClient.init(std.testing.allocator, &app);
+    defer client.deinit();
+    var response = try client.get("/audit");
+    defer response.deinit(std.testing.allocator);
+    try std.testing.expectEqual(std.http.Status.ok, response.status);
+    try std.testing.expect(std.mem.indexOf(u8, response.body, "\"audit\":\"audit-ok\"") != null);
+}
+
+test "user dependencies are not shadowed by framework-seeded values" {
+    var app = try zigmund.App.init(std.testing.allocator, .{ .title = "t", .version = "1" });
+    defer app.deinit();
+    try app.addDependency("host", tenantHostResolver);
+    try app.get("/host", hostHandler, .{ .dependencies = &.{.{ .name = "host" }} });
+    var client = zigmund.TestClient.init(std.testing.allocator, &app);
+    defer client.deinit();
+    var response = try client.requestWithHeaders(.GET, "/host", "", &.{.{ .name = "x-forwarded-host", .value = "spoofed.example" }});
+    defer response.deinit(std.testing.allocator);
+    try std.testing.expect(std.mem.indexOf(u8, response.body, "tenant.internal") != null);
+}

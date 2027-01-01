@@ -267,6 +267,16 @@ fn serveRequests(
         };
         first_request = false;
 
+        // RFC 9112 §6.3 rule 7: a request without Content-Length or
+        // Transfer-Encoding has an empty body. std.http.Server would otherwise
+        // read until EOF (and asserts in safe builds), stalling keep-alive.
+        if (raw_request.head.method.requestHasBody() and
+            raw_request.head.content_length == null and
+            raw_request.head.transfer_encoding == .none)
+        {
+            raw_request.head.content_length = 0;
+        }
+
         if (cfg.max_header_bytes != 0 and requestHeaderBytes(&raw_request) > cfg.max_header_bytes) {
             raw_request.respond("request header too large", .{
                 .status = .request_header_fields_too_large,
@@ -281,7 +291,7 @@ fn serveRequests(
         if (hasConflictingFraming(&raw_request)) {
             // RFC 9112 §6.1: a request with both Transfer-Encoding and
             // Content-Length is a smuggling vector; reject and close.
-            raw_request.respond("conflicting content-length and transfer-encoding", .{
+            raw_request.respond("ambiguous request framing or duplicate singleton header", .{
                 .status = .bad_request,
                 .keep_alive = false,
                 .extra_headers = &.{
@@ -342,15 +352,27 @@ fn waitReadable(
     }
 }
 
+/// RFC 9112 §6.3 / RFC 9110 §7.2: rejects ambiguous framing and duplicated
+/// singleton headers, the classic request-smuggling and cache-poisoning
+/// vectors when a proxy and this server disagree on which copy wins.
 fn hasConflictingFraming(raw_request: *std.http.Server.Request) bool {
     var has_te = false;
-    var has_cl = false;
+    var content_length: ?[]const u8 = null;
+    var host_count: usize = 0;
     var headers = raw_request.iterateHeaders();
     while (headers.next()) |header| {
         if (std.ascii.eqlIgnoreCase(header.name, "transfer-encoding")) has_te = true;
-        if (std.ascii.eqlIgnoreCase(header.name, "content-length")) has_cl = true;
+        if (std.ascii.eqlIgnoreCase(header.name, "host")) host_count += 1;
+        if (std.ascii.eqlIgnoreCase(header.name, "content-length")) {
+            const value = std.mem.trim(u8, header.value, " \t");
+            if (content_length) |previous| {
+                if (!std.mem.eql(u8, previous, value)) return true;
+            }
+            content_length = value;
+        }
     }
-    return has_te and has_cl;
+    if (host_count > 1) return true;
+    return has_te and content_length != null;
 }
 
 fn pollReadable(fd: std.posix.fd_t, timeout_ms: i32) !bool {

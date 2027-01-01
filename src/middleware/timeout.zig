@@ -27,7 +27,11 @@ const TimeoutState = struct {
 
 fn requestHookWithContext(req: *Request, allocator: std.mem.Allocator, context: ?*anyopaque) !void {
     _ = allocator;
-    _ = context;
+    const state = contextToState(context) orelse return;
+    // The route handler runs under this deadline and is canceled on expiry
+    // (see App.executeHttpRouteWithDeadline).
+    req.deadline_ms = state.config.timeout_ms;
+    req.deadline_message = state.config.message;
     const now = zio.milliTimestamp();
     var buf: [20]u8 = undefined;
     const ts = std.fmt.bufPrint(&buf, "{d}", .{now}) catch return;

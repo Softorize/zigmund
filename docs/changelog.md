@@ -4,6 +4,25 @@ All notable changes to Zigmund are documented here, organized by feature area.
 
 ---
 
+## Unreleased: enterprise round 2
+
+### Fixes
+- HTTPS serving: fix a TLS reader aliasing panic under Zig 0.16 (TLS handshakes worked but requests crashed); add a real HTTPS round-trip test.
+- Request deadlines are enforced: `timeoutMw` cancels the handler task and returns 504.
+- `depends_on` prerequisites not listed on a route resolve on demand; framework-seeded names (`host`, `client_ip`, ...) no longer shadow user dependencies.
+- HTTPS redirect only trusts the proxy-resolved scheme and validates/allowlists the Host.
+- Duplicate `Host` and conflicting `Content-Length` headers are rejected (400).
+- `dev` rebuilds with `zig build` before restarting and keeps the old server on build failures; fixed a nondeterministic change fingerprint that caused restart loops.
+- OpenAPI/docs caches are retired rather than freed while readers may hold them; multipart bodies are parsed once with a part cap; compiled regexes are cached.
+
+### Features
+- Pydantic-style body validation (all errors, nested `loc`, `zigmund_forbid_extra`).
+- OpenAPI nested/enum/nullable schemas for bodies and response models.
+- TLS: ALPN, `ciphersuites`, renegotiation/compression disabled, server cipher preference.
+- Concurrent, time-bounded readiness checks (`App.health_check_timeout_ms`).
+- `idempotencyMw`, `etagMw`, `zigmund.loadConfig`, `zigmund.HttpClient`, `zigmund.JobQueue`, `zigmund.TtlCache`, `zigmund.pagination`.
+- Socket-level load test (64 concurrent keep-alive connections) in `zig build perf`.
+
 ## Unreleased: enterprise hardening (Zig 0.16)
 
 ### Platform

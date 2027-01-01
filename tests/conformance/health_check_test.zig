@@ -112,3 +112,28 @@ test "health endpoints return 404 when not enabled" {
     defer ready.deinit(std.testing.allocator);
     try std.testing.expectEqual(.not_found, ready.status);
 }
+
+fn hungCheck() anyerror!void {
+    try zigmund.runtime.io.get().sleep(.fromMilliseconds(5_000), .awake);
+}
+
+fn okCheck() anyerror!void {}
+
+test "readiness bounds hung checks with a timeout" {
+    var app = try zigmund.App.init(std.testing.allocator, .{ .title = "t", .version = "1" });
+    defer app.deinit();
+    app.enableHealthEndpoints();
+    app.health_check_timeout_ms = 100;
+    try app.addHealthCheck("db", hungCheck);
+    try app.addHealthCheck("cache", okCheck);
+    var client = zigmund.TestClient.init(std.testing.allocator, &app);
+    defer client.deinit();
+    const started = zigmund.runtime.io.monotonicNs();
+    var response = try client.get("/health/ready");
+    defer response.deinit(std.testing.allocator);
+    const elapsed_ms = (zigmund.runtime.io.monotonicNs() - started) / std.time.ns_per_ms;
+    try std.testing.expectEqual(std.http.Status.service_unavailable, response.status);
+    try std.testing.expect(std.mem.indexOf(u8, response.body, "Timeout") != null);
+    try std.testing.expect(std.mem.indexOf(u8, response.body, "\"cache\":\"ok\"") != null);
+    try std.testing.expect(elapsed_ms < 1_500);
+}

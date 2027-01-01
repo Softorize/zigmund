@@ -32,20 +32,30 @@ pub const IoError = error{
     WriteFailed,
 };
 
+// OpenSSL option bits (stable across OpenSSL 3.x and 4.x).
+const op_no_compression: u64 = 1 << 17;
+const op_cipher_server_preference: u64 = 1 << 22;
+const op_no_renegotiation: u64 = 1 << 30;
+
 pub const Context = if (builtin.link_libc) struct {
     raw: *c.SSL_CTX,
+    /// ALPN protocol list in wire format (length-prefixed), owned.
+    alpn_wire: ?[]u8 = null,
 
     pub fn init(tls_cfg: config.TlsConfig) InitError!Context {
-        _ = tls_cfg.alpn;
-
         if (c.OPENSSL_init_ssl(0, null) != 1) return error.TlsContextInitFailed;
 
         const method = c.TLS_server_method();
         const ssl_ctx = c.SSL_CTX_new(method) orelse return error.TlsContextInitFailed;
         errdefer c.SSL_CTX_free(ssl_ctx);
 
+        // No renegotiation (DoS / downgrade surface), no TLS compression
+        // (CRIME), server-side cipher preference.
+        _ = c.SSL_CTX_set_options(ssl_ctx, op_no_renegotiation | op_no_compression | op_cipher_server_preference);
+
         try configureProtocolVersions(ssl_ctx, tls_cfg);
         try configureCipherList(ssl_ctx, tls_cfg);
+        try configureCiphersuites(ssl_ctx, tls_cfg);
         try configureClientAuth(ssl_ctx, tls_cfg);
 
         const cert_z = try std.heap.c_allocator.dupeZ(u8, tls_cfg.cert_pem_path);
@@ -67,12 +77,56 @@ pub const Context = if (builtin.link_libc) struct {
             return error.TlsPrivateKeyMismatch;
         }
 
-        return .{ .raw = ssl_ctx };
+        const alpn_wire = try encodeAlpn(tls_cfg.alpn);
+        if (alpn_wire) |wire| {
+            c.SSL_CTX_set_alpn_select_cb(ssl_ctx, alpnSelect, @ptrCast(wire.ptr));
+            // Length travels with the pointer via a prefix byte count below.
+        }
+
+        return .{ .raw = ssl_ctx, .alpn_wire = alpn_wire };
     }
 
     pub fn deinit(self: *Context) void {
         c.SSL_CTX_free(self.raw);
+        if (self.alpn_wire) |wire| std.heap.c_allocator.free(wire);
         self.* = undefined;
+    }
+
+    /// Wire format: [u16 total_len LE][len-prefixed protocol names...].
+    fn encodeAlpn(protocols: []const []const u8) InitError!?[]u8 {
+        if (protocols.len == 0) return null;
+        var total: usize = 0;
+        for (protocols) |p| {
+            if (p.len == 0 or p.len > 255) return error.TlsContextInitFailed;
+            total += 1 + p.len;
+        }
+        if (total > std.math.maxInt(u16)) return error.TlsContextInitFailed;
+        const wire = try std.heap.c_allocator.alloc(u8, 2 + total);
+        std.mem.writeInt(u16, wire[0..2], @intCast(total), .little);
+        var idx: usize = 2;
+        for (protocols) |p| {
+            wire[idx] = @intCast(p.len);
+            @memcpy(wire[idx + 1 .. idx + 1 + p.len], p);
+            idx += 1 + p.len;
+        }
+        return wire;
+    }
+
+    fn alpnSelect(
+        _: ?*c.SSL,
+        out: [*c][*c]const u8,
+        outlen: [*c]u8,
+        in: [*c]const u8,
+        inlen: c_uint,
+        arg: ?*anyopaque,
+    ) callconv(.c) c_int {
+        const wire: [*]const u8 = @ptrCast(arg orelse return c.SSL_TLSEXT_ERR_NOACK);
+        const server_len = std.mem.readInt(u16, wire[0..2], .little);
+        var selected: [*c]u8 = undefined;
+        const rc = c.SSL_select_next_proto(&selected, outlen, wire + 2, server_len, in, inlen);
+        if (rc != c.OPENSSL_NPN_NEGOTIATED) return c.SSL_TLSEXT_ERR_ALERT_FATAL;
+        out.* = selected;
+        return c.SSL_TLSEXT_ERR_OK;
     }
 } else struct {
     pub fn init(_: config.TlsConfig) InitError!Context {
@@ -106,6 +160,13 @@ fn configureCipherList(ssl_ctx: *c.SSL_CTX, tls_cfg: config.TlsConfig) InitError
     if (c.SSL_CTX_set_cipher_list(ssl_ctx, cipher_list_z.ptr) != 1) {
         return error.TlsCipherListInvalid;
     }
+}
+
+fn configureCiphersuites(ssl_ctx: *c.SSL_CTX, tls_cfg: config.TlsConfig) InitError!void {
+    const suites = tls_cfg.ciphersuites orelse return;
+    const suites_z = try std.heap.c_allocator.dupeZ(u8, suites);
+    defer std.heap.c_allocator.free(suites_z);
+    if (c.SSL_CTX_set_ciphersuites(ssl_ctx, suites_z.ptr) != 1) return error.TlsCipherListInvalid;
 }
 
 fn configureClientAuth(ssl_ctx: *c.SSL_CTX, tls_cfg: config.TlsConfig) InitError!void {
@@ -159,6 +220,7 @@ pub const Connection = if (builtin.link_libc) struct {
             .reader = .{
                 .vtable = &.{
                     .stream = stream,
+                    .readVec = readVec,
                 },
                 .buffer = recv_buffer,
                 .seek = 0,
@@ -185,19 +247,29 @@ pub const Connection = if (builtin.link_libc) struct {
         io_writer: *std.Io.Writer,
         limit: std.Io.Limit,
     ) std.Io.Reader.StreamError!usize {
-        const self: *Connection = @alignCast(@fieldParentPtr("reader", io_reader));
-        const read_buf = limit.slice(io_reader.buffer);
-        if (read_buf.len == 0) return 0;
+        const dest = limit.slice(try io_writer.writableSliceGreedy(1));
+        var data: [1][]u8 = .{dest};
+        const n = try readVec(io_reader, &data);
+        io_writer.advance(n);
+        return n;
+    }
 
-        const n = self.readSome(read_buf) catch |err| switch (err) {
+    /// Reads decrypted bytes into the caller's slices (or the reader's own
+    /// buffer when `data` is empty), following the std.Io.Reader contract.
+    fn readVec(io_reader: *std.Io.Reader, data: [][]u8) std.Io.Reader.Error!usize {
+        const self: *Connection = @alignCast(@fieldParentPtr("reader", io_reader));
+        var iovecs_buffer: [8][]u8 = undefined;
+        const dest_n, const data_size = try io_reader.writableVector(&iovecs_buffer, data);
+        if (dest_n == 0) return 0;
+        const n = self.readSome(iovecs_buffer[0]) catch |err| switch (err) {
             error.EndOfStream => return error.EndOfStream,
             else => return error.ReadFailed,
         };
-
-        io_reader.seek = 0;
-        io_reader.end = n;
-
-        return io_reader.stream(io_writer, .limited(n));
+        if (n > data_size) {
+            io_reader.end += n - data_size;
+            return data_size;
+        }
+        return n;
     }
 
     fn drain(

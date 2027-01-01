@@ -50,8 +50,11 @@ pub const App = struct {
     docs_cache: ?[]u8 = null,
     redoc_cache: ?[]u8 = null,
     cache_mutex: zio.Mutex = .{},
+    retired_caches: std.ArrayListUnmanaged([]const u8) = .empty,
     health_checks: std.ArrayListUnmanaged(health_mod.HealthCheckEntry) = .empty,
     health_endpoints_enabled: bool = false,
+    /// Per-check budget for `/health/ready` (checks run concurrently).
+    health_check_timeout_ms: u64 = health_mod.default_check_timeout_ms,
 
     const LifecycleFn = *const fn () anyerror!void;
     const RequestMiddlewareFn = *const fn (*Request, std.mem.Allocator) anyerror!void;
@@ -534,6 +537,14 @@ pub const App = struct {
         defer self.active_server_cfg = null;
 
         self.emitStartupConfigAudit(cfg);
+        if (cfg.tls == null and !cfg.trusted_proxy_headers) {
+            for (self.middleware.items) |entry| {
+                if (std.mem.eql(u8, entry.name, "https_redirect")) {
+                    std.log.warn("https_redirect is enabled on a plain-HTTP listener without trusted_proxy_headers: every request will be redirected (enable trusted_proxy_headers behind a TLS-terminating proxy)", .{});
+                    break;
+                }
+            }
+        }
         try self.runStartupLifecycle();
 
         const signals_registered = cfg.install_signal_handlers and runtime.signals.register(&self.shutdown_requested);
@@ -642,6 +653,8 @@ pub const App = struct {
         defer req.runBackgroundTasks() catch |err| {
             std.log.warn("background task failed: {s}", .{@errorName(err)});
         };
+        // Same proxy-trust rules as the real server (active_server_cfg).
+        self.seedProxyContext(&req);
         var response = try self.dispatchWithPipeline(&req);
         // The request (and everything borrowed from it: headers, params,
         // parsed body) is freed when this function returns, so detach the
@@ -662,6 +675,8 @@ pub const App = struct {
         defer req.runBackgroundTasks() catch |err| {
             std.log.warn("background task failed: {s}", .{@errorName(err)});
         };
+        // Same proxy-trust rules as the real server (active_server_cfg).
+        self.seedProxyContext(&req);
         var response = try self.dispatchWithPipeline(&req);
         // The request (and everything borrowed from it: headers, params,
         // parsed body) is freed when this function returns, so detach the
@@ -671,6 +686,7 @@ pub const App = struct {
     }
 
     fn detachResponseBody(allocator: std.mem.Allocator, response: *Response) !void {
+        try response.ownContentType(allocator);
         if (response.stream != null) return response.bufferStream(allocator);
         if (response.owned_body != null or response.body.len == 0) return;
         const copy = try allocator.dupe(u8, response.body);
@@ -775,6 +791,7 @@ pub const App = struct {
             return;
         };
         self.seedProxyContext(&req);
+        req.tls_connection = if (self.active_server_cfg) |cfg| cfg.tls != null else false;
 
         if (raw_request.upgradeRequested() == .websocket) {
             const original_path = req.path;
@@ -1125,7 +1142,7 @@ pub const App = struct {
                     return (try Response.json(self.allocator, .{ .status = "draining" }))
                         .withStatus(.service_unavailable);
                 }
-                const result = try health_mod.readyResponse(self.allocator, self.health_checks.items);
+                const result = try health_mod.readyResponseWithTimeout(self.allocator, self.health_checks.items, self.health_check_timeout_ms);
                 return .{
                     .status = result.status,
                     .body = result.body,
@@ -1550,10 +1567,76 @@ pub const App = struct {
     }
 
     fn executeHttpRoute(self: *App, route: *const router_mod.HttpRoute, req: *Request) anyerror!Response {
+        if (req.deadline_ms) |budget_ms| return self.executeHttpRouteWithDeadline(route, req, budget_ms);
+        return self.executeHttpRouteDirect(route, req);
+    }
+
+    fn executeHttpRouteDirect(self: *App, route: *const router_mod.HttpRoute, req: *Request) anyerror!Response {
+        req.handler_ran = true;
         if (route.wrapper) |wrapper| {
             return wrapper(req, route.handler, self.allocator);
         }
         return route.handler(req, self.allocator);
+    }
+
+    const DeadlineTask = struct {
+        app: *App,
+        route: *const router_mod.HttpRoute,
+        req: *Request,
+        result: anyerror!Response = error.Canceled,
+        done: std.Io.Event = .unset,
+
+        fn run(task: *DeadlineTask) void {
+            task.result = task.app.executeHttpRouteDirect(task.route, task.req);
+            task.done.set(zio.get());
+        }
+    };
+
+    /// Runs the handler as a concurrent task and enforces `budget_ms`. On
+    /// expiry the task is canceled (handlers blocked in `std.Io` operations
+    /// return `error.Canceled` at their next cancelation point) and a 504 is
+    /// returned. Pure CPU loops cannot be interrupted; the 504 is sent once
+    /// they return.
+    fn executeHttpRouteWithDeadline(
+        self: *App,
+        route: *const router_mod.HttpRoute,
+        req: *Request,
+        budget_ms: u64,
+    ) anyerror!Response {
+        const io = zio.get();
+        var task: DeadlineTask = .{ .app = self, .route = route, .req = req };
+        var future = io.concurrent(DeadlineTask.run, .{&task}) catch {
+            // No spare concurrency: run inline, but say so; deadlines are not
+            // enforced for this request.
+            std.log.warn("deadline not enforced for {s}: no concurrency available", .{req.path});
+            return self.executeHttpRouteDirect(route, req);
+        };
+        zio.waitEvent(&task.done, budget_ms) catch |err| switch (err) {
+            error.Canceled => {
+                // We ourselves are being canceled (e.g. shutdown): stop the
+                // handler and propagate.
+                future.cancel(io);
+                if (task.result) |produced| {
+                    var discarded = produced;
+                    discarded.deinit(self.allocator);
+                } else |_| {}
+                io.recancel();
+                return error.Canceled;
+            },
+            error.Timeout => {
+                future.cancel(io);
+                // The handler may have finished while cancelation was being
+                // delivered: prefer its real result over a 504.
+                if (task.result) |produced| return produced else |handler_err| {
+                    if (handler_err != error.Canceled) return handler_err;
+                }
+                req.deadline_exceeded = true;
+                std.log.warn("request exceeded its {d}ms deadline: {s}", .{ budget_ms, req.path });
+                return Response.text(req.deadline_message).withStatus(.gateway_timeout);
+            },
+        };
+        future.await(io);
+        return task.result;
     }
 
     fn runRequestMiddleware(self: *App, req: *Request) !void {
@@ -2535,16 +2618,26 @@ pub const App = struct {
         );
     }
 
+    /// Drops the generated OpenAPI/docs caches. Readers may still hold the
+    /// old buffers (they are returned without copying), so they are retired
+    /// and freed at `deinit` rather than immediately.
     fn invalidateGeneratedCaches(self: *App) void {
         self.cache_mutex.lock();
         defer self.cache_mutex.unlock();
-        self.freeGeneratedCachesLocked();
+        inline for (.{ "openapi_cache", "docs_cache", "redoc_cache" }) |field| {
+            if (@field(self, field)) |buf| {
+                self.retired_caches.append(self.allocator, buf) catch self.allocator.free(buf);
+                @field(self, field) = null;
+            }
+        }
     }
 
     fn freeGeneratedCaches(self: *App) void {
         self.cache_mutex.lock();
         defer self.cache_mutex.unlock();
         self.freeGeneratedCachesLocked();
+        for (self.retired_caches.items) |buf| self.allocator.free(buf);
+        self.retired_caches.deinit(self.allocator);
     }
 
     /// Must be called with cache_mutex held.

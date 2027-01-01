@@ -1613,6 +1613,10 @@ fn writeOpenApiSchema(writer: anytype, schema: types.OpenApiSchema) anyerror!voi
             wrote += 1;
             try writeJsonString(writer, field.name);
             try writer.writeAll(":");
+            if (field.schema_json) |schema_json| {
+                try writer.writeAll(schema_json);
+                continue;
+            }
             try writeOpenApiSchema(writer, .{
                 .schema_type = field.schema_type,
                 .schema_format = field.schema_format,
@@ -1925,6 +1929,10 @@ fn writeDiscriminatedUnionSchema(
 }
 
 fn writeRequestBodyFieldSchema(writer: anytype, field: types.InjectedBodyField) !void {
+    if (field.schema_json) |schema_json| {
+        try writer.writeAll(schema_json);
+        return;
+    }
     try writer.writeAll("{");
     if (field.is_array) {
         try writeFieldName(writer, "type");

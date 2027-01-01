@@ -122,11 +122,15 @@ pub fn build(b: *std.Build) void {
         "tests/conformance/security_hardening_test.zig",
         "tests/conformance/http_semantics_test.zig",
         "tests/conformance/streaming_test.zig",
+        "tests/conformance/body_validation_test.zig",
+        "tests/conformance/idempotency_test.zig",
+        "tests/conformance/http_client_test.zig",
         "tests/parity/matrix_test.zig",
         "tests/perf/smoke_test.zig",
         "tests/perf/microbench_test.zig",
         "tests/perf/mixed_workload_test.zig",
         "tests/perf/latency_tail_test.zig",
+        "tests/perf/socket_load_test.zig",
         "tests/reliability/runtime_reliability_test.zig",
         "tests/interop/proxy_headers_test.zig",
     };
@@ -160,6 +164,7 @@ pub fn build(b: *std.Build) void {
         "tests/perf/microbench_test.zig",
         "tests/perf/mixed_workload_test.zig",
         "tests/perf/latency_tail_test.zig",
+        "tests/perf/socket_load_test.zig",
     };
     for (perf_files) |path| {
         const perf_mod = b.createModule(.{

@@ -98,3 +98,30 @@ test "timeout middleware state is isolated per app" {
     defer resp_two.deinit(std.testing.allocator);
     try std.testing.expectEqual(.ok, resp_two.status);
 }
+
+var slow_handler_finished: std.atomic.Value(bool) = .init(false);
+
+fn slowIoHandler(req: *zigmund.Request, allocator: std.mem.Allocator) !zigmund.Response {
+    _ = req;
+    // Blocks in std.Io (a cancelation point), like a slow DB or HTTP call.
+    zigmund.runtime.io.get().sleep(.fromMilliseconds(2_000), .awake) catch |err| return err;
+    slow_handler_finished.store(true, .release);
+    return zigmund.Response.json(allocator, .{ .ok = true });
+}
+
+test "timeout middleware cancels slow handlers and returns 504 promptly" {
+    slow_handler_finished.store(false, .release);
+    var app = try zigmund.App.init(std.testing.allocator, .{ .title = "t", .version = "1" });
+    defer app.deinit();
+    try app.addMiddleware(zigmund.timeoutMw(std.testing.allocator, .{ .timeout_ms = 100 }));
+    try app.get("/slow", slowIoHandler, .{});
+    var client = zigmund.TestClient.init(std.testing.allocator, &app);
+    defer client.deinit();
+    const started = zigmund.runtime.io.monotonicNs();
+    var response = try client.get("/slow");
+    defer response.deinit(std.testing.allocator);
+    const elapsed_ms = (zigmund.runtime.io.monotonicNs() - started) / std.time.ns_per_ms;
+    try std.testing.expectEqual(std.http.Status.gateway_timeout, response.status);
+    try std.testing.expect(elapsed_ms < 1_000);
+    try std.testing.expect(!slow_handler_finished.load(.acquire));
+}

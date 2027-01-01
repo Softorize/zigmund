@@ -205,7 +205,7 @@ Zigmund ships with a built-in CLI for development and introspection:
 
 ```bash
 zig build run -- serve          # Start the production server
-zig build run -- dev            # Restart the server when sources change
+zig build run -- dev            # Rebuild (zig build) and restart when sources change
 zig build run -- routes         # Print the route table
 zig build run -- openapi        # Dump the OpenAPI 3.1 JSON to stdout
 zig build run -- cloud          # Cloud deployment helpers
@@ -236,7 +236,7 @@ Zigmund targets Zig 0.16 and covers 118/118 FastAPI documentation topics with ru
 - Background tasks, content negotiation, API versioning, health checks
 - Structured validation errors and RFC 9457 Problem Details
 
-Known gaps: SQL and GraphQL integrations are thin adapters (bring your own driver/executor), HTTP/2 is not supported, and `dev` restarts the running binary rather than rebuilding it.
+Scope notes: SQL and GraphQL integrations are adapters (bring your own driver/executor), HTTP/2 is terminated at your load balancer or reverse proxy (Zigmund speaks HTTP/1.1 with ALPN), and the job queue and caches are in-process (use an external broker/Redis for multi-instance fan-out).
 
 ---
 
@@ -264,7 +264,17 @@ return zigmund.Response.eventStreamLive(alloc, Ticker, ticker_ctx);
 | Proxies | `Forwarded`/`X-Forwarded-*` ignored unless `trusted_proxy_headers`; right-most untrusted hop with `trusted_proxy_cidrs` |
 | Metrics | `zigmund_http_request_duration_seconds` histogram, route-template labels, `<unmatched>` bucket, series cap |
 | Tracing | W3C `traceparent` continued or started per request, server span id, `traceresponse` header, `traceparent_out` for downstream calls |
-| HTTP semantics | 405 + `Allow`, automatic HEAD and OPTIONS, percent-decoded path params, enum parameters |
+| HTTP semantics | 405 + `Allow`, automatic HEAD and OPTIONS, percent-decoded path params, enum parameters, duplicate-`Host`/`Content-Length` rejection |
+| Validation | Pydantic-style 422s: every error at once with nested `loc` (`["body","lines",0,"qty"]`), unknown fields ignored or `zigmund_forbid_extra` |
+| OpenAPI | Nested bodies, arrays of objects, enums and nullable (`anyOf [T, null]`) for request bodies and response models |
+| Deadlines | `timeoutMw` runs handlers under a cancelable `std.Io` task and returns 504 on expiry; health checks run concurrently with per-check timeouts |
+| Idempotency | `idempotencyMw`: `Idempotency-Key` replay, payload-mismatch 422, in-flight 409 |
+| Caching | `etagMw` (automatic weak ETags + 304), `zigmund.TtlCache` |
+| Config | `zigmund.loadConfig(T, arena, .{ .prefix = "APP_" })`: typed env binding, nested structs, lists, `*_FILE` secrets |
+| Outbound calls | `zigmund.HttpClient`: deadlines, retries with backoff for idempotent methods, `traceparent`/`x-request-id` propagation |
+| Background work | `zigmund.JobQueue`: worker pool, bounded queue, retries with backoff, drain on shutdown |
+| Pagination | `zigmund.pagination.params/response`: validated limit/offset, envelope, RFC 8288 `Link`, `X-Total-Count` |
+| TLS | OpenSSL with ALPN, TLS 1.3 ciphersuites, renegotiation and compression disabled, mTLS |
 
 ---
 
