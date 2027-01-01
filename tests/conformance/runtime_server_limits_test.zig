@@ -620,3 +620,30 @@ test "audit sink emits startup config and lifecycle events during serve" {
     const port_fragment = try std.fmt.bufPrint(&port_buf, "\"port\":{d}", .{port});
     try std.testing.expect(std.mem.indexOf(u8, detail, port_fragment) != null);
 }
+
+test "requests without framing headers have an empty body (no 408)" {
+    const port = try tnet.reservePort();
+    var app = try zigmund.App.init(std.testing.allocator, .{ .title = "framing", .version = "1" });
+    defer app.deinit();
+    try app.post("/upload", guardrailOkHandler, .{});
+    var serve_ctx: ServeThreadCtx = .{ .app = &app, .cfg = .{
+        .host = "127.0.0.1",
+        .port = port,
+        .accept_poll_interval_ms = 10,
+        .body_timeout_ms = 2_000,
+        .shutdown_grace_period_ms = 200,
+        .install_signal_handlers = false,
+    } };
+    const thread = try std.Thread.spawn(.{}, serveThread, .{&serve_ctx});
+    defer {
+        app.requestShutdown();
+        thread.join();
+    }
+    var stream = try tnet.connectWithRetry(try tnet.address("127.0.0.1", port));
+    defer stream.close();
+    try stream.writeAll("POST /upload HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n");
+    try std.testing.expect(try tnet.waitReadable(stream.handle, 500));
+    var buf: [1024]u8 = undefined;
+    const n = try stream.read(&buf);
+    try std.testing.expect(std.mem.indexOf(u8, buf[0..n], "200 OK") != null);
+}

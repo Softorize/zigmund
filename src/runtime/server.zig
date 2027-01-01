@@ -267,6 +267,16 @@ fn serveRequests(
         };
         first_request = false;
 
+        // RFC 9112 §6.3 rule 7: a request without Content-Length or
+        // Transfer-Encoding has an empty body. std.http.Server would otherwise
+        // read until EOF (and asserts in safe builds), stalling keep-alive.
+        if (raw_request.head.method.requestHasBody() and
+            raw_request.head.content_length == null and
+            raw_request.head.transfer_encoding == .none)
+        {
+            raw_request.head.content_length = 0;
+        }
+
         if (cfg.max_header_bytes != 0 and requestHeaderBytes(&raw_request) > cfg.max_header_bytes) {
             raw_request.respond("request header too large", .{
                 .status = .request_header_fields_too_large,

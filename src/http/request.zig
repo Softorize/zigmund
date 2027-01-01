@@ -1145,6 +1145,10 @@ pub const Request = struct {
     fn readBodyFromRaw(self: *Request, max_len: usize) BodyError!void {
         const raw = self.raw orelse return;
         if (!raw.head.method.requestHasBody()) return;
+        // RFC 9112 §6.3 (rule 7): a request with neither Content-Length nor
+        // Transfer-Encoding has a zero-length body. Without this check the
+        // reader would wait for EOF and time out with 408.
+        if (raw.head.content_length == null and raw.head.transfer_encoding == .none) return;
 
         var read_buffer: [8192]u8 = undefined;
         const reader = try raw.readerExpectContinue(&read_buffer);
