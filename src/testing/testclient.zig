@@ -1,4 +1,5 @@
 const std = @import("std");
+const zio = @import("../runtime/io.zig");
 const App = @import("../core/app.zig").App;
 const router_mod = @import("../core/router.zig");
 const types = @import("../core/types.zig");
@@ -449,7 +450,7 @@ pub const TestClient = struct {
         var out: std.ArrayList(u8) = .empty;
         errdefer out.deinit(self.allocator);
 
-        var writer = out.writer(self.allocator);
+        var writer = zio.listWriter(&out, self.allocator);
         for (self.cookies.items, 0..) |entry, idx| {
             if (idx != 0) try writer.writeAll("; ");
             try writer.print("{s}={s}", .{ entry.name, entry.value });

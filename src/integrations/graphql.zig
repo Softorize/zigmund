@@ -1,4 +1,5 @@
 const std = @import("std");
+const zio = @import("../runtime/io.zig");
 const core = @import("../core/mod.zig");
 const Request = @import("../http/request.zig").Request;
 const Response = @import("../http/response.zig").Response;
@@ -46,7 +47,7 @@ const Registration = struct {
 };
 
 var registrations: std.ArrayListUnmanaged(Registration) = .empty;
-var registrations_lock: std.Thread.Mutex = .{};
+var registrations_lock: zio.Mutex = .{};
 
 pub fn mountGraphQl(
     app: *core.App,

@@ -32,7 +32,7 @@ pub fn main() !void {
     }));
 
     try app.get("/data", corsProtectedEndpoint, .{});
-    try app.listen();
+    try app.serve(.{});
 }
 ```
 

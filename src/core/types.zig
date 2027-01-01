@@ -450,19 +450,19 @@ fn deriveOpenApiSchema(comptime T: type) OpenApiSchema {
             .schema_format = "uri",
         };
     }
-    if (Base == std.net.Ip4Address) {
+    if (Base == std.Io.net.Ip4Address) {
         return .{
             .schema_type = "string",
             .schema_format = "ipv4",
         };
     }
-    if (Base == std.net.Ip6Address) {
+    if (Base == std.Io.net.Ip6Address) {
         return .{
             .schema_type = "string",
             .schema_format = "ipv6",
         };
     }
-    if (Base == std.net.Address) {
+    if (Base == std.Io.net.IpAddress) {
         return .{ .schema_type = "string" };
     }
 

@@ -1,11 +1,12 @@
 const std = @import("std");
+const zio = @import("../runtime/io.zig");
 
 pub const CleanupFn = *const fn (?*anyopaque, std.mem.Allocator) void;
 
 pub const Store = struct {
     allocator: std.mem.Allocator,
     entries: std.ArrayListUnmanaged(Entry) = .empty,
-    mutex: std.Thread.Mutex = .{},
+    mutex: zio.Mutex = .{},
 
     const Entry = struct {
         key: []u8,

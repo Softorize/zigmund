@@ -10,7 +10,7 @@ A multi-stage build produces a minimal final image by separating the build envir
 
 ```dockerfile
 # Stage 1: Build
-FROM ghcr.io/ziglang/zig:0.15.2 AS builder
+FROM ghcr.io/ziglang/zig:0.16.0 AS builder
 
 WORKDIR /app
 
@@ -22,7 +22,7 @@ COPY src/ src/
 COPY examples/ examples/
 
 # Build with release optimizations
-RUN zig build -Doptimize=.ReleaseFast
+RUN zig build -Doptimize=ReleaseFast
 
 # Stage 2: Runtime
 FROM alpine:3.21
@@ -46,7 +46,7 @@ ENTRYPOINT ["/app/myapp"]
 
 ### Using a Scratch Image
 
-For the smallest possible image, use `scratch` instead of Alpine. This works well when the Zig binary is fully statically linked (the default when targeting `x86_64-linux-musl` or `aarch64-linux-musl`):
+For the smallest possible image, use `scratch` instead of Alpine. Zigmund links OpenSSL and zlib, so this only works when those are linked statically as well (for example a musl target with static `libssl.a`, `libcrypto.a` and `libz.a` on the library path). With the default dynamic linking, use the Alpine or distroless image instead:
 
 ```dockerfile
 # Stage 2: Runtime (scratch variant)
@@ -151,20 +151,22 @@ volumes:
 
 ## Health Check Configuration
 
-Docker health checks verify that your application is responding. Zigmund provides a built-in health check middleware that you can enable:
+Docker health checks verify that your application is responding. Zigmund ships liveness and readiness endpoints (`/health/live`, `/health/ready`). Readiness runs your registered checks and returns `503` while the server drains after SIGTERM:
 
 ```zig
-const health = @import("zigmund").middleware.health;
-app.addHealthCheck(health.HealthCheckConfig{
-    .path = "/health",
-});
+fn databaseReachable() anyerror!void {
+    // return an error when the dependency is unavailable
+}
+
+app.enableHealthEndpoints();
+try app.addHealthCheck("database", databaseReachable);
 ```
 
 In the Dockerfile or Compose file, point the health check at this endpoint:
 
 ```dockerfile
 HEALTHCHECK --interval=30s --timeout=5s --retries=3 --start-period=10s \
-    CMD wget --spider -q http://localhost:8080/health || exit 1
+    CMD wget --spider -q http://localhost:8080/health/ready || exit 1
 ```
 
 For scratch-based images without `wget`, you can build a small health check binary in Zig and include it in the image, or use Docker Compose health checks with `curl` from a sidecar.

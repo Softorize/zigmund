@@ -1,4 +1,5 @@
 const std = @import("std");
+const zio = @import("../runtime/io.zig");
 const lexer_mod = @import("lexer.zig");
 const parser_mod = @import("parser.zig");
 const ast = @import("ast.zig");
@@ -34,7 +35,7 @@ pub const FileLoader = struct {
         const full_path = try std.fs.path.join(alloc, &.{ self.templates_dir, name });
 
         // Read file
-        const source = std.fs.cwd().readFileAlloc(alloc, full_path, 16 * 1024 * 1024) catch |err| switch (err) {
+        const source = zio.readFileAlloc(alloc, full_path, 16 * 1024 * 1024) catch |err| switch (err) {
             error.FileNotFound => return error.TemplateNotFound,
             else => return err,
         };

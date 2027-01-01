@@ -1,4 +1,5 @@
 const std = @import("std");
+const zio = @import("io.zig");
 
 pub const Connection = struct {
     pub const Opcode = std.http.Server.WebSocket.Opcode;
@@ -60,7 +61,7 @@ pub const Connection = struct {
         self.ping_interval_ms = ping_interval_ms;
         self.pong_timeout_ms = pong_timeout_ms;
         self.awaiting_pong_deadline_ms = null;
-        self.last_activity_ms = std.time.milliTimestamp();
+        self.last_activity_ms = zio.milliTimestamp();
     }
 
     pub fn setMaxMessageBytes(self: *Connection, max_message_bytes: ?usize) void {
@@ -169,7 +170,7 @@ pub const Connection = struct {
     }
 
     fn receiveInternal(self: *Connection, timeout_ms: ?u64) !Message {
-        const start_ms = std.time.milliTimestamp();
+        const start_ms = zio.milliTimestamp();
         if (self.last_activity_ms == null) {
             self.last_activity_ms = start_ms;
         }
@@ -180,7 +181,7 @@ pub const Connection = struct {
             null;
 
         while (true) {
-            const now_ms = std.time.milliTimestamp();
+            const now_ms = zio.milliTimestamp();
             if (request_deadline_ms) |deadline| {
                 if (now_ms >= deadline) return error.Timeout;
             }
@@ -199,7 +200,7 @@ pub const Connection = struct {
                 else => return err,
             };
 
-            const recv_ms = std.time.milliTimestamp();
+            const recv_ms = zio.milliTimestamp();
             self.last_activity_ms = recv_ms;
 
             if (msg.opcode == .connection_close) {
@@ -237,7 +238,7 @@ pub const Connection = struct {
 
                 const raw_msg = self.raw.?.readSmallMessage() catch |err| switch (err) {
                     error.ConnectionClose => return error.ConnectionClosed,
-                    error.MessageTooBig => {
+                    error.MessageOversize => {
                         _ = self.closeWithCode(1009, "message too big") catch {};
                         return error.MessageTooBig;
                     },
@@ -443,8 +444,8 @@ const MessageQueue = struct {
     };
 
     allocator: std.mem.Allocator,
-    mutex: std.Thread.Mutex = .{},
-    cond: std.Thread.Condition = .{},
+    mutex: zio.Mutex = .{},
+    cond: zio.Condition = .{},
     closed: bool = false,
     max_pending_messages: ?usize = null,
     messages: std.ArrayListUnmanaged(OwnedMessage) = .empty,
@@ -480,14 +481,14 @@ const MessageQueue = struct {
             ms * std.time.ns_per_ms
         else
             null;
-        const start_ns = std.time.nanoTimestamp();
+        const start_ns = zio.nanoTimestamp();
 
         self.mutex.lock();
         defer self.mutex.unlock();
 
         while (!self.closed and self.queueIsFullLocked()) {
             if (timeout_ns) |budget| {
-                const now_ns = std.time.nanoTimestamp();
+                const now_ns = zio.nanoTimestamp();
                 const elapsed_i128: i128 = if (now_ns > start_ns) now_ns - start_ns else 0;
                 const elapsed_ns: u64 = @intCast(elapsed_i128);
                 if (elapsed_ns >= budget) return error.Backpressure;
@@ -540,7 +541,7 @@ const MessageQueue = struct {
         defer self.mutex.unlock();
 
         const timeout_ns = timeout_ms * std.time.ns_per_ms;
-        const start = std.time.nanoTimestamp();
+        const start = zio.nanoTimestamp();
         var elapsed_ns: u64 = 0;
 
         while (self.read_index >= self.messages.items.len and !self.closed) {
@@ -548,7 +549,7 @@ const MessageQueue = struct {
             const remaining = timeout_ns - elapsed_ns;
             self.cond.timedWait(&self.mutex, remaining) catch return error.Timeout;
 
-            const now = std.time.nanoTimestamp();
+            const now = zio.nanoTimestamp();
             const elapsed_i128: i128 = if (now > start) now - start else 0;
             elapsed_ns = @intCast(elapsed_i128);
         }

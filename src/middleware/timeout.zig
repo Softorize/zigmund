@@ -1,4 +1,5 @@
 const std = @import("std");
+const zio = @import("../runtime/io.zig");
 const App = @import("../core/app.zig").App;
 const Request = @import("../http/request.zig").Request;
 const Response = @import("../http/response.zig").Response;
@@ -27,7 +28,7 @@ const TimeoutState = struct {
 fn requestHookWithContext(req: *Request, allocator: std.mem.Allocator, context: ?*anyopaque) !void {
     _ = allocator;
     _ = context;
-    const now = std.time.milliTimestamp();
+    const now = zio.milliTimestamp();
     var buf: [20]u8 = undefined;
     const ts = std.fmt.bufPrint(&buf, "{d}", .{now}) catch return;
     try req.setDependencyValue("_timeout_start_ms", ts);
@@ -44,7 +45,7 @@ fn responseHookWithContext(
     const start_str = req.dependency("_timeout_start_ms") orelse return;
 
     const start_ms = std.fmt.parseInt(i64, start_str, 10) catch return;
-    const now = std.time.milliTimestamp();
+    const now = zio.milliTimestamp();
     const elapsed: u64 = @intCast(@max(0, now - start_ms));
 
     if (elapsed > state.config.timeout_ms) {

@@ -19,10 +19,37 @@ pub fn extractProxyInfo(req: *const Request) ProxyInfo {
 
 pub fn extractProxyInfoWithConfig(req: *const Request, cfg: ServerConfig) ProxyInfo {
     if (!shouldTrustProxyHeaders(req, cfg)) return .{};
-    return extractProxyInfoWithTrust(req, .{
+    var info = extractProxyInfoWithTrust(req, .{
         .forwarded = cfg.trusted_proxy_forwarded_header,
         .x_forwarded = cfg.trusted_proxy_x_forwarded_headers,
     });
+    // With an explicit proxy allowlist, the client is the right-most
+    // X-Forwarded-For hop that is *not* a trusted proxy. The left-most value
+    // is fully client-controlled and must not be used for trust decisions.
+    if (cfg.trusted_proxy_cidrs.len != 0 and cfg.trusted_proxy_x_forwarded_headers) {
+        if (rightmostUntrustedHop(req.header("x-forwarded-for"), cfg.trusted_proxy_cidrs)) |hop| {
+            if (req.header("forwarded") == null or !cfg.trusted_proxy_forwarded_header) info.client_ip = hop;
+        }
+    }
+    return info;
+}
+
+fn rightmostUntrustedHop(raw: ?[]const u8, cidrs: []const []const u8) ?[]const u8 {
+    const value = raw orelse return null;
+    var end: usize = value.len;
+    var last_seen: ?[]const u8 = null;
+    while (end > 0) {
+        const start = if (std.mem.lastIndexOfScalar(u8, value[0..end], ',')) |idx| idx + 1 else 0;
+        const hop = std.mem.trim(u8, value[start..end], " \t");
+        if (hop.len != 0) {
+            last_seen = hop;
+            const parsed = std.Io.net.IpAddress.parse(hop, 0) catch return hop;
+            if (!addressInCidrs(parsed, cidrs)) return hop;
+        }
+        if (start == 0) break;
+        end = start - 1;
+    }
+    return last_seen;
 }
 
 fn extractProxyInfoWithTrust(req: *const Request, trust: ProxyHeaderTrust) ProxyInfo {
@@ -52,14 +79,14 @@ fn shouldTrustProxyHeaders(req: *const Request, cfg: ServerConfig) bool {
     return addressInCidrs(peer, cfg.trusted_proxy_cidrs);
 }
 
-fn addressInCidrs(address: std.net.Address, cidrs: []const []const u8) bool {
+fn addressInCidrs(address: std.Io.net.IpAddress, cidrs: []const []const u8) bool {
     for (cidrs) |raw_cidr| {
         if (addressInCidr(address, raw_cidr)) return true;
     }
     return false;
 }
 
-fn addressInCidr(address: std.net.Address, raw_cidr: []const u8) bool {
+fn addressInCidr(address: std.Io.net.IpAddress, raw_cidr: []const u8) bool {
     const cidr = std.mem.trim(u8, raw_cidr, " \t");
     if (cidr.len == 0) return false;
 
@@ -67,26 +94,21 @@ fn addressInCidr(address: std.net.Address, raw_cidr: []const u8) bool {
     const ip_text = std.mem.trim(u8, cidr[0 .. slash orelse cidr.len], " \t");
     if (ip_text.len == 0) return false;
 
-    const network = std.net.Address.parseIp(ip_text, 0) catch return false;
+    const network = std.Io.net.IpAddress.parse(ip_text, 0) catch return false;
 
-    return switch (address.any.family) {
-        std.posix.AF.INET => blk: {
-            if (network.any.family != std.posix.AF.INET) break :blk false;
+    return switch (address) {
+        .ip4 => |addr4| blk: {
+            if (network != .ip4) break :blk false;
             const prefix_bits = parsePrefixBits(cidr, slash, 32) orelse break :blk false;
             if (prefix_bits > 32) break :blk false;
-
-            const addr_bytes = @as(*const [4]u8, @ptrCast(&address.in.sa.addr));
-            const network_bytes = @as(*const [4]u8, @ptrCast(&network.in.sa.addr));
-            break :blk prefixBitsMatch(addr_bytes[0..], network_bytes[0..], prefix_bits);
+            break :blk prefixBitsMatch(addr4.bytes[0..], network.ip4.bytes[0..], prefix_bits);
         },
-        std.posix.AF.INET6 => blk: {
-            if (network.any.family != std.posix.AF.INET6) break :blk false;
+        .ip6 => |addr6| blk: {
+            if (network != .ip6) break :blk false;
             const prefix_bits = parsePrefixBits(cidr, slash, 128) orelse break :blk false;
             if (prefix_bits > 128) break :blk false;
-
-            break :blk prefixBitsMatch(address.in6.sa.addr[0..], network.in6.sa.addr[0..], prefix_bits);
+            break :blk prefixBitsMatch(addr6.bytes[0..], network.ip6.bytes[0..], prefix_bits);
         },
-        else => false,
     };
 }
 
@@ -276,7 +298,7 @@ test "cidr trust accepts only allowed peer ranges" {
     var req = try Request.initSyntheticWithHeaders(std.testing.allocator, .GET, "/", "", &headers);
     defer req.deinit();
 
-    req.setPeerAddress(std.net.Address.initIp4(.{ 198, 51, 100, 7 }, 44321));
+    req.setPeerAddress(.{ .ip4 = .{ .bytes = .{ 198, 51, 100, 7 }, .port = 44321 } });
 
     const denied = extractProxyInfoWithConfig(&req, .{
         .trusted_proxy_headers = true,
@@ -302,7 +324,7 @@ test "cidr trust supports ipv6 peers and exact host matching" {
     var req = try Request.initSyntheticWithHeaders(std.testing.allocator, .GET, "/", "", &headers);
     defer req.deinit();
 
-    req.setPeerAddress(try std.net.Address.parseIp("2001:db8::42", 443));
+    req.setPeerAddress(try std.Io.net.IpAddress.parse("2001:db8::42", 443));
 
     const allowed_cidr = extractProxyInfoWithConfig(&req, .{
         .trusted_proxy_headers = true,

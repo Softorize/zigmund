@@ -1,4 +1,5 @@
 const std = @import("std");
+const zio = @import("zigmund").runtime.io;
 const zigmund = @import("zigmund");
 
 const source_page = "advanced/advanced-python-types/";
@@ -29,7 +30,7 @@ fn getUser(_: *zigmund.Request, allocator: std.mem.Allocator) !zigmund.Response 
             .name = "Alice",
             .active = true,
         },
-        .timestamp = std.time.timestamp(),
+        .timestamp = zio.timestamp(),
     };
 
     return zigmund.Response.json(allocator, .{

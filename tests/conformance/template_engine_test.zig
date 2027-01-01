@@ -512,12 +512,12 @@ test "TemplatesIntegration renderJinja loads from filesystem" {
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
 
-    try tmp.dir.writeFile(.{
+    try tmp.dir.writeFile(std.testing.io, .{
         .sub_path = "greet.html",
         .data = "Hello {{ name }}! You have {{ count }} messages.",
     });
 
-    const templates_dir = try tmp.dir.realpathAlloc(std.testing.allocator, ".");
+    const templates_dir = try tmp.dir.realPathFileAlloc(std.testing.io, ".", std.testing.allocator);
     defer std.testing.allocator.free(templates_dir);
 
     var templates = try zigmund.TemplatesIntegration.init(std.testing.allocator, templates_dir);
@@ -535,12 +535,12 @@ test "Engine renders template from filesystem with control flow" {
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
 
-    try tmp.dir.writeFile(.{
+    try tmp.dir.writeFile(std.testing.io, .{
         .sub_path = "list.html",
         .data = "{% for item in items %}{{ loop.index }}. {{ item }}\n{% endfor %}",
     });
 
-    const templates_dir = try tmp.dir.realpathAlloc(std.testing.allocator, ".");
+    const templates_dir = try tmp.dir.realPathFileAlloc(std.testing.io, ".", std.testing.allocator);
     defer std.testing.allocator.free(templates_dir);
 
     var engine = zigmund.JinjaEngine.init(std.testing.allocator, templates_dir);

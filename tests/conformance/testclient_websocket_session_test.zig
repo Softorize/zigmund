@@ -1,4 +1,5 @@
 const std = @import("std");
+const zio = @import("zigmund").runtime.io;
 const zigmund = @import("zigmund");
 
 var ws_cleanup_calls: usize = 0;
@@ -110,7 +111,7 @@ fn maxMessageCaptureHandler(conn: *zigmund.runtime.websocket.Connection, allocat
 
 fn slowReceiveHandler(conn: *zigmund.runtime.websocket.Connection, allocator: std.mem.Allocator) !void {
     _ = allocator;
-    std.Thread.sleep(120 * std.time.ns_per_ms);
+    zio.sleep(120 * std.time.ns_per_ms);
     _ = conn.receiveSmall() catch |err| switch (err) {
         error.ConnectionClosed => return,
         else => return err,
@@ -416,7 +417,7 @@ test "websocket route idle timeout surfaces timeout in handler lifecycle" {
 
     var attempts: usize = 0;
     while (attempts < 20 and session.handlerError() == null) : (attempts += 1) {
-        std.Thread.sleep(10 * std.time.ns_per_ms);
+        zio.sleep(10 * std.time.ns_per_ms);
     }
 
     try std.testing.expect(session.handlerError() != null);
@@ -580,7 +581,7 @@ test "websocket ping policy closes connection when pong timeout elapses" {
 
     var attempts: usize = 0;
     while (attempts < 30 and !ws_pong_timeout_seen) : (attempts += 1) {
-        std.Thread.sleep(10 * std.time.ns_per_ms);
+        zio.sleep(10 * std.time.ns_per_ms);
     }
 
     try std.testing.expect(ws_pong_timeout_seen);
@@ -610,7 +611,7 @@ test "websocket max_message_bytes closes connection with 1009" {
 
     var attempts: usize = 0;
     while (attempts < 30 and ws_last_close_code == null) : (attempts += 1) {
-        std.Thread.sleep(10 * std.time.ns_per_ms);
+        zio.sleep(10 * std.time.ns_per_ms);
     }
     try std.testing.expectEqual(@as(?u16, 1009), ws_last_close_code);
 }
@@ -653,14 +654,14 @@ test "websocket queue limit applies backpressure to server sends" {
     var session = try client.websocketConnect("/ws-server-backpressure");
     defer session.deinit();
 
-    std.Thread.sleep(40 * std.time.ns_per_ms);
+    zio.sleep(40 * std.time.ns_per_ms);
     const msg = try session.receiveSmallWithTimeout(200);
     try std.testing.expectEqual(.text, msg.opcode);
     try std.testing.expectEqualStrings("one", msg.data);
 
     var attempts: usize = 0;
     while (attempts < 30 and !ws_backpressure_seen) : (attempts += 1) {
-        std.Thread.sleep(10 * std.time.ns_per_ms);
+        zio.sleep(10 * std.time.ns_per_ms);
     }
     try std.testing.expect(ws_backpressure_seen);
 }

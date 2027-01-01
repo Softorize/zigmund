@@ -38,9 +38,9 @@ jobs:
       attestations: write
     steps:
       - uses: actions/checkout@v4
-      - uses: goto-bus-stop/setup-zig@v2
+      - uses: mlugg/setup-zig@v2
         with:
-          version: 0.15.2
+          version: 0.16.0
       - uses: sigstore/cosign-installer@v3
       - name: Resolve channel
         id: resolve_channel

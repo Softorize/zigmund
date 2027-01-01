@@ -32,14 +32,50 @@ fn isCompressible(content_type: []const u8) bool {
     return false;
 }
 
+/// RFC 9110 §12.5.3: true if `coding` is acceptable (listed, or via `*`,
+/// with q > 0). `gzip;q=0` explicitly refuses gzip.
+pub fn acceptsCoding(accept_encoding: []const u8, coding: []const u8) bool {
+    var wildcard_q: ?bool = null;
+    var it = std.mem.splitScalar(u8, accept_encoding, ',');
+    while (it.next()) |raw_item| {
+        const item = std.mem.trim(u8, raw_item, " \t");
+        if (item.len == 0) continue;
+        const semi = std.mem.indexOfScalar(u8, item, ';');
+        const name = std.mem.trim(u8, item[0 .. semi orelse item.len], " \t");
+        var positive = true;
+        if (semi) |idx| {
+            var params = std.mem.splitScalar(u8, item[idx + 1 ..], ';');
+            while (params.next()) |raw_param| {
+                const param = std.mem.trim(u8, raw_param, " \t");
+                if (param.len >= 2 and (param[0] == 'q' or param[0] == 'Q') and param[1] == '=') {
+                    const q = std.fmt.parseFloat(f64, std.mem.trim(u8, param[2..], " \t")) catch 1.0;
+                    positive = q > 0;
+                }
+            }
+        }
+        if (std.ascii.eqlIgnoreCase(name, coding)) return positive;
+        if (std.mem.eql(u8, name, "*")) wildcard_q = positive;
+    }
+    return wildcard_q orelse false;
+}
+
 fn acceptsGzip(req: *Request) bool {
     const accept = req.header("accept-encoding") orelse return false;
-    return std.mem.indexOf(u8, accept, "gzip") != null;
+    return acceptsCoding(accept, "gzip");
 }
 
 fn acceptsDeflate(req: *Request) bool {
     const accept = req.header("accept-encoding") orelse return false;
-    return std.mem.indexOf(u8, accept, "deflate") != null;
+    return acceptsCoding(accept, "deflate");
+}
+
+test "accept-encoding q-values" {
+    try std.testing.expect(acceptsCoding("gzip, deflate, br", "gzip"));
+    try std.testing.expect(!acceptsCoding("gzip;q=0, deflate", "gzip"));
+    try std.testing.expect(acceptsCoding("gzip;q=0, deflate", "deflate"));
+    try std.testing.expect(acceptsCoding("*", "gzip"));
+    try std.testing.expect(!acceptsCoding("br", "gzip"));
+    try std.testing.expect(!acceptsCoding("*;q=0", "gzip"));
 }
 
 /// Request hook: detect accepted encoding.
@@ -55,6 +91,8 @@ pub fn requestHook(req: *Request, allocator: std.mem.Allocator) !void {
 /// Response hook: compress the response body if eligible.
 pub fn responseHook(req: *Request, response: *Response, allocator: std.mem.Allocator) !void {
     const encoding = req.dependency("_compression_encoding") orelse return;
+    // Streaming bodies are produced on the wire; don't buffer them to compress.
+    if (response.stream != null) return;
 
     // Skip if body is too small
     if (response.body.len < global_options.min_size) return;

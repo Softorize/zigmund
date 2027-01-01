@@ -47,13 +47,12 @@ const TransformModel = struct {
     serialized: bool = false,
 
     pub fn zigmund_response_transform(value: *std.json.Value, allocator: std.mem.Allocator) !void {
-        _ = allocator;
         switch (value.*) {
             .object => |*object| {
                 if (object.get("name") != null) {
-                    try object.put("name", .{ .string = "SERIALIZED" });
+                    try object.put(allocator, "name", .{ .string = "SERIALIZED" });
                 }
-                try object.put("serialized", .{ .bool = true });
+                try object.put(allocator, "serialized", .{ .bool = true });
             },
             else => {},
         }

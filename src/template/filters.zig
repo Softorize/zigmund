@@ -74,7 +74,7 @@ fn filterUpper(val: Value, _: []const Value, allocator: std.mem.Allocator) !Valu
     };
     const buf = try allocator.alloc(u8, s.len);
     for (s, 0..) |c, i| buf[i] = std.ascii.toUpper(c);
-    return Value{ .safe_string = buf };
+    return sameSafety(val, buf);
 }
 
 fn filterLower(val: Value, _: []const Value, allocator: std.mem.Allocator) !Value {
@@ -85,7 +85,7 @@ fn filterLower(val: Value, _: []const Value, allocator: std.mem.Allocator) !Valu
     };
     const buf = try allocator.alloc(u8, s.len);
     for (s, 0..) |c, i| buf[i] = std.ascii.toLower(c);
-    return Value{ .safe_string = buf };
+    return sameSafety(val, buf);
 }
 
 fn filterCapitalize(val: Value, _: []const Value, allocator: std.mem.Allocator) !Value {
@@ -98,7 +98,7 @@ fn filterCapitalize(val: Value, _: []const Value, allocator: std.mem.Allocator) 
     const buf = try allocator.alloc(u8, s.len);
     buf[0] = std.ascii.toUpper(s[0]);
     for (s[1..], 0..) |c, i| buf[i + 1] = std.ascii.toLower(c);
-    return Value{ .safe_string = buf };
+    return sameSafety(val, buf);
 }
 
 fn filterTitle(val: Value, _: []const Value, allocator: std.mem.Allocator) !Value {
@@ -121,7 +121,7 @@ fn filterTitle(val: Value, _: []const Value, allocator: std.mem.Allocator) !Valu
             buf[i] = std.ascii.toLower(c);
         }
     }
-    return Value{ .safe_string = buf };
+    return sameSafety(val, buf);
 }
 
 fn filterTrim(val: Value, _: []const Value, _: std.mem.Allocator) !Value {
@@ -131,7 +131,7 @@ fn filterTrim(val: Value, _: []const Value, _: std.mem.Allocator) !Value {
         else => return val,
     };
     const trimmed = std.mem.trim(u8, s, " \t\n\r");
-    return Value{ .string = trimmed };
+    return sameSafety(val, trimmed);
 }
 
 fn filterDefault(val: Value, args: []const Value, _: std.mem.Allocator) !Value {
@@ -157,6 +157,12 @@ fn filterJoin(val: Value, args: []const Value, allocator: std.mem.Allocator) !Va
         else => "",
     } else "";
 
+    var all_safe = true;
+    for (items) |item| {
+        if (item == .string) all_safe = false;
+    }
+    if (args.len > 0 and args[0] == .string and args[0].string.len != 0) all_safe = false;
+
     var buf: std.ArrayList(u8) = .empty;
     for (items, 0..) |item, i| {
         if (i > 0) try buf.appendSlice(allocator, sep);
@@ -164,7 +170,8 @@ fn filterJoin(val: Value, args: []const Value, allocator: std.mem.Allocator) !Va
         defer allocator.free(s);
         try buf.appendSlice(allocator, s);
     }
-    return Value{ .safe_string = try buf.toOwnedSlice(allocator) };
+    const joined = try buf.toOwnedSlice(allocator);
+    return if (all_safe) Value{ .safe_string = joined } else Value{ .string = joined };
 }
 
 fn filterEscape(val: Value, _: []const Value, allocator: std.mem.Allocator) !Value {
@@ -202,7 +209,7 @@ fn filterReplace(val: Value, args: []const Value, allocator: std.mem.Allocator) 
         else => return val,
     };
     const result = try replaceAlloc(allocator, s, old, new);
-    return Value{ .safe_string = result };
+    return if (val == .safe_string and args[1] == .safe_string) Value{ .safe_string = result } else Value{ .string = result };
 }
 
 fn filterTruncate(val: Value, args: []const Value, allocator: std.mem.Allocator) !Value {
@@ -214,7 +221,7 @@ fn filterTruncate(val: Value, args: []const Value, allocator: std.mem.Allocator)
     const max_len: usize = if (args.len > 0) @intCast(args[0].toInteger() orelse 255) else 255;
     if (s.len <= max_len) return val;
     const result = try std.fmt.allocPrint(allocator, "{s}...", .{s[0..max_len]});
-    return Value{ .safe_string = result };
+    return sameSafety(val, result);
 }
 
 fn filterFirst(val: Value, _: []const Value, _: std.mem.Allocator) !Value {
@@ -288,7 +295,7 @@ fn filterFloat(val: Value, _: []const Value, _: std.mem.Allocator) !Value {
 
 fn filterString(val: Value, _: []const Value, allocator: std.mem.Allocator) !Value {
     const s = try val.toString(allocator);
-    return Value{ .safe_string = s };
+    return if (val == .safe_string) Value{ .safe_string = s } else Value{ .string = s };
 }
 
 fn filterToJson(val: Value, _: []const Value, allocator: std.mem.Allocator) !Value {
@@ -354,7 +361,7 @@ fn filterStriptags(val: Value, _: []const Value, allocator: std.mem.Allocator) !
             try buf.append(allocator, c);
         }
     }
-    return Value{ .safe_string = try buf.toOwnedSlice(allocator) };
+    return sameSafety(val, try buf.toOwnedSlice(allocator));
 }
 
 fn filterWordcount(val: Value, _: []const Value, _: std.mem.Allocator) !Value {
@@ -391,10 +398,50 @@ fn filterCenter(val: Value, args: []const Value, allocator: std.mem.Allocator) !
     @memset(buf[0..left_pad], ' ');
     @memcpy(buf[left_pad .. left_pad + s.len], s);
     @memset(buf[left_pad + s.len .. left_pad + s.len + right_pad], ' ');
-    return Value{ .safe_string = buf };
+    return sameSafety(val, buf);
 }
 
 // ─── Helpers ───────────────────────────────────────────────────────────
+
+/// A transformed string keeps the safety of its input: only values that were
+/// already marked safe (via `|safe` / `|escape`) stay unescaped.
+fn sameSafety(input: Value, result: []const u8) Value {
+    return if (input == .safe_string) Value{ .safe_string = result } else Value{ .string = result };
+}
+
+/// JSON string literal safe to embed in HTML and <script> blocks: escapes
+/// quotes, backslashes, control chars, and `<`, `>`, `&`, `'`, U+2028/U+2029.
+fn appendJsonString(buf: *std.ArrayList(u8), allocator: std.mem.Allocator, s: []const u8) !void {
+    try buf.append(allocator, '"');
+    var i: usize = 0;
+    while (i < s.len) : (i += 1) {
+        const c = s[i];
+        switch (c) {
+            '"' => try buf.appendSlice(allocator, "\\\""),
+            '\\' => try buf.appendSlice(allocator, "\\\\"),
+            '\n' => try buf.appendSlice(allocator, "\\n"),
+            '\r' => try buf.appendSlice(allocator, "\\r"),
+            '\t' => try buf.appendSlice(allocator, "\\t"),
+            '<' => try buf.appendSlice(allocator, "\\u003c"),
+            '>' => try buf.appendSlice(allocator, "\\u003e"),
+            '&' => try buf.appendSlice(allocator, "\\u0026"),
+            '\'' => try buf.appendSlice(allocator, "\\u0027"),
+            0xE2 => {
+                if (i + 2 < s.len and s[i + 1] == 0x80 and (s[i + 2] == 0xA8 or s[i + 2] == 0xA9)) {
+                    try buf.appendSlice(allocator, if (s[i + 2] == 0xA8) "\\u2028" else "\\u2029");
+                    i += 2;
+                } else try buf.append(allocator, c);
+            },
+            else => {
+                if (c < 0x20) {
+                    var tmp: [6]u8 = undefined;
+                    try buf.appendSlice(allocator, std.fmt.bufPrint(&tmp, "\\u{x:0>4}", .{c}) catch unreachable);
+                } else try buf.append(allocator, c);
+            },
+        }
+    }
+    try buf.append(allocator, '"');
+}
 
 pub fn htmlEscape(allocator: std.mem.Allocator, s: []const u8) ![]u8 {
     var buf: std.ArrayList(u8) = .empty;
@@ -426,8 +473,12 @@ fn replaceAlloc(allocator: std.mem.Allocator, input: []const u8, needle: []const
 
 fn valueToJson(allocator: std.mem.Allocator, val: Value) ![]u8 {
     return switch (val) {
-        .string => |s| std.fmt.allocPrint(allocator, "\"{s}\"", .{s}),
-        .safe_string => |s| std.fmt.allocPrint(allocator, "\"{s}\"", .{s}),
+        .string, .safe_string => |s| blk: {
+            var buf: std.ArrayList(u8) = .empty;
+            errdefer buf.deinit(allocator);
+            try appendJsonString(&buf, allocator, s);
+            break :blk buf.toOwnedSlice(allocator);
+        },
         .integer => |i| std.fmt.allocPrint(allocator, "{d}", .{i}),
         .float => |f| std.fmt.allocPrint(allocator, "{d}", .{f}),
         .boolean => |b| allocator.dupe(u8, if (b) "true" else "false"),
@@ -449,9 +500,8 @@ fn valueToJson(allocator: std.mem.Allocator, val: Value) ![]u8 {
             try buf.append(allocator, '{');
             for (m.keys, 0..) |key, i| {
                 if (i > 0) try buf.appendSlice(allocator, ", ");
-                try buf.appendSlice(allocator, "\"");
-                try buf.appendSlice(allocator, key);
-                try buf.appendSlice(allocator, "\": ");
+                try appendJsonString(&buf, allocator, key);
+                try buf.appendSlice(allocator, ": ");
                 const s = try valueToJson(allocator, m.values[i]);
                 defer allocator.free(s);
                 try buf.appendSlice(allocator, s);
@@ -471,6 +521,7 @@ test "filter upper" {
 
     const f = reg.get("upper").?;
     const result = try f(Value{ .string = "hello" }, &.{}, alloc);
+    defer alloc.free(result.string);
     const s = try result.toString(alloc);
     defer alloc.free(s);
     try std.testing.expectEqualStrings("HELLO", s);
@@ -496,6 +547,7 @@ test "filter join" {
     const items = [_]Value{ .{ .string = "a" }, .{ .string = "b" }, .{ .string = "c" } };
     const f = reg.get("join").?;
     const result = try f(Value{ .list = &items }, &.{Value{ .string = ", " }}, alloc);
+    defer alloc.free(result.string);
     const s = try result.toString(alloc);
     defer alloc.free(s);
     try std.testing.expectEqualStrings("a, b, c", s);

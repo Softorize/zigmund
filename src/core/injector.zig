@@ -1039,11 +1039,16 @@ fn resolveProviderMarker(
         }
     }
 
+    // Track the resolution stack for the whole provider call: the `defer`
+    // must live in function scope (inside the `if` block it would pop before
+    // the provider runs and cycles would recurse until the stack overflows).
+    var pushed = false;
     if (cache_key) |key| {
         if (context.contains(key)) return error.DependencyCycleDetected;
         try context.push(key);
-        defer context.pop();
+        pushed = true;
     }
+    defer if (pushed) context.pop();
 
     if (Marker.marker_kind == params.MarkerKind.security and
         @hasDecl(Marker, "required_scopes") and
@@ -1421,7 +1426,7 @@ fn parameterSpecForMarker(comptime Marker: type) types.InjectedParameter {
         .min_length = Marker.options.min_length,
         .max_length = Marker.options.max_length,
         .pattern = Marker.options.pattern,
-        .enum_values = Marker.options.enum_values,
+        .enum_values = effectiveEnumValues(Marker),
         .strict = Marker.options.strict,
         .openapi_examples = Marker.options.openapi_examples,
     };
@@ -1528,9 +1533,9 @@ fn isFlatParameterModelType(comptime T: type) bool {
             },
             .@"struct" => {
                 if (FieldBase == std.Uri or
-                    FieldBase == std.net.Address or
-                    FieldBase == std.net.Ip4Address or
-                    FieldBase == std.net.Ip6Address)
+                    FieldBase == std.Io.net.IpAddress or
+                    FieldBase == std.Io.net.Ip4Address or
+                    FieldBase == std.Io.net.Ip6Address)
                 {
                     continue;
                 }
@@ -1677,7 +1682,7 @@ fn buildBodyFields(comptime Marker: type, comptime has_file: bool) [countBodyFie
             .min_length = Marker.options.min_length,
             .max_length = Marker.options.max_length,
             .pattern = Marker.options.pattern,
-            .enum_values = Marker.options.enum_values,
+            .enum_values = effectiveEnumValues(Marker),
             .strict = Marker.options.strict,
         };
         return out;
@@ -1699,7 +1704,7 @@ fn buildBodyFields(comptime Marker: type, comptime has_file: bool) [countBodyFie
             .min_length = Marker.options.min_length,
             .max_length = Marker.options.max_length,
             .pattern = Marker.options.pattern,
-            .enum_values = Marker.options.enum_values,
+            .enum_values = effectiveEnumValues(Marker),
             .strict = Marker.options.strict,
         };
         return out;
@@ -1735,10 +1740,28 @@ fn buildBodyFields(comptime Marker: type, comptime has_file: bool) [countBodyFie
         .min_length = Marker.options.min_length,
         .max_length = Marker.options.max_length,
         .pattern = Marker.options.pattern,
-        .enum_values = Marker.options.enum_values,
+        .enum_values = effectiveEnumValues(Marker),
         .strict = Marker.options.strict,
     };
     return out;
+}
+
+/// Explicit `enum_values` win; otherwise a Zig `enum` parameter type
+/// documents its tag names (so generated clients get a closed set).
+fn effectiveEnumValues(comptime Marker: type) []const []const u8 {
+    if (Marker.options.enum_values.len != 0) return Marker.options.enum_values;
+    if (!@hasDecl(Marker, "ValueType")) return &.{};
+    const Base = stripOptionalType(Marker.ValueType);
+    if (@typeInfo(Base) != .@"enum") return &.{};
+    const Holder = struct {
+        const names = blk: {
+            const fields = @typeInfo(Base).@"enum".fields;
+            var out: [fields.len][]const u8 = undefined;
+            for (fields, 0..) |field, idx| out[idx] = field.name;
+            break :blk out;
+        };
+    };
+    return &Holder.names;
 }
 
 fn stripOptionalType(comptime T: type) type {
@@ -1769,18 +1792,8 @@ fn isDiscriminatedUnion(comptime T: type) bool {
 fn DiscriminatorExtractor(comptime T: type) type {
     const Base = stripOptionalType(T);
     const field_name = Base.zigmund_discriminator;
-    return @Type(.{ .@"struct" = .{
-        .layout = .auto,
-        .fields = &.{.{
-            .name = field_name,
-            .type = []const u8,
-            .default_value_ptr = null,
-            .is_comptime = false,
-            .alignment = @alignOf([]const u8),
-        }},
-        .decls = &.{},
-        .is_tuple = false,
-    } });
+    const names: []const []const u8 = &.{field_name};
+    return @Struct(.auto, null, names, &.{[]const u8}, &.{.{}});
 }
 
 /// Parse a JSON body into a discriminated `union(enum)`.
@@ -1889,19 +1902,19 @@ fn schemaForType(comptime T: type) SchemaDescriptor {
             .schema_format = "uri",
         };
     }
-    if (Base == std.net.Ip4Address) {
+    if (Base == std.Io.net.Ip4Address) {
         return .{
             .schema_type = "string",
             .schema_format = "ipv4",
         };
     }
-    if (Base == std.net.Ip6Address) {
+    if (Base == std.Io.net.Ip6Address) {
         return .{
             .schema_type = "string",
             .schema_format = "ipv6",
         };
     }
-    if (Base == std.net.Address) {
+    if (Base == std.Io.net.IpAddress) {
         return .{ .schema_type = "string" };
     }
 

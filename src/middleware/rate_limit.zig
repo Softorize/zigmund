@@ -1,4 +1,5 @@
 const std = @import("std");
+const zio = @import("../runtime/io.zig");
 const App = @import("../core/app.zig").App;
 const Request = @import("../http/request.zig").Request;
 const Response = @import("../http/response.zig").Response;
@@ -8,8 +9,14 @@ pub const RateLimitOptions = struct {
     max_requests: u32 = 100,
     /// Window size in seconds.
     window_seconds: u32 = 60,
-    /// Function to extract client key (defaults to IP from X-Forwarded-For or remote address).
+    /// Function to extract the client key. Defaults to the client IP: the
+    /// proxy-resolved address when `trusted_proxy_headers` is enabled for a
+    /// trusted peer, otherwise the TCP peer address. Raw forwarding headers are
+    /// never used directly (they are client-controlled).
     key_func: ?*const fn (*Request) []const u8 = null,
+    /// Upper bound on tracked client keys. Expired windows are swept first;
+    /// if still full, the oldest window is evicted.
+    max_tracked_keys: usize = 100_000,
 };
 
 const WindowEntry = struct {
@@ -28,7 +35,7 @@ const RateLimitState = struct {
     allocator: std.mem.Allocator,
     options: RateLimitOptions,
     store: std.StringHashMap(WindowEntry),
-    mutex: std.Thread.Mutex = .{},
+    mutex: zio.Mutex = .{},
 
     fn init(allocator: std.mem.Allocator, options: RateLimitOptions) !*RateLimitState {
         const state = try allocator.create(RateLimitState);
@@ -51,8 +58,33 @@ const RateLimitState = struct {
         self.allocator.destroy(self);
     }
 
+    fn evictLocked(self: *RateLimitState, now: i64, window_seconds: i64) void {
+        // Sweep expired windows.
+        var expired: std.ArrayList([]const u8) = .empty;
+        defer expired.deinit(self.allocator);
+        var it = self.store.iterator();
+        var oldest_key: ?[]const u8 = null;
+        var oldest_start: i64 = std.math.maxInt(i64);
+        while (it.next()) |entry| {
+            if (now - entry.value_ptr.window_start >= window_seconds) {
+                expired.append(self.allocator, entry.key_ptr.*) catch break;
+            } else if (entry.value_ptr.window_start < oldest_start) {
+                oldest_start = entry.value_ptr.window_start;
+                oldest_key = entry.key_ptr.*;
+            }
+        }
+        for (expired.items) |key| {
+            if (self.store.fetchRemove(key)) |kv| self.allocator.free(kv.key);
+        }
+        if (self.store.count() < self.options.max_tracked_keys) return;
+        if (oldest_key) |key| {
+            if (self.store.fetchRemove(key)) |kv| self.allocator.free(kv.key);
+        }
+    }
+
     fn observe(self: *RateLimitState, req: *Request) !RateLimitObservation {
-        const key = getClientKey(self.options, req);
+        var key_buf: [64]u8 = undefined;
+        const key = getClientKey(self.options, req, &key_buf);
         const now = currentTimestamp();
         const window_seconds = @as(i64, self.options.window_seconds);
 
@@ -75,6 +107,10 @@ const RateLimitState = struct {
             };
         }
 
+        if (self.store.count() >= self.options.max_tracked_keys) {
+            self.evictLocked(now, window_seconds);
+        }
+
         const owned_key = try self.allocator.dupe(u8, key);
         errdefer self.allocator.free(owned_key);
 
@@ -94,15 +130,27 @@ const RateLimitState = struct {
 
 pub fn configure(_: std.mem.Allocator, _: RateLimitOptions) void {}
 
+fn clientKeyBuf(req: *Request, buf: []u8) []const u8 {
+    if (req.dependency("zigmund.proxy.client_ip")) |ip| return ip;
+    if (req.peerAddress()) |peer| {
+        // Key on the host part only (ignore the ephemeral source port).
+        return switch (peer) {
+            .ip4 => |a| std.fmt.bufPrint(buf, "{d}.{d}.{d}.{d}", .{ a.bytes[0], a.bytes[1], a.bytes[2], a.bytes[3] }) catch "unknown",
+            .ip6 => |a| std.fmt.bufPrint(buf, "{x}", .{a.bytes}) catch "unknown",
+        };
+    }
+    return "unknown";
+}
+
 pub fn deinit() void {}
 
-fn getClientKey(options: RateLimitOptions, req: *Request) []const u8 {
+fn getClientKey(options: RateLimitOptions, req: *Request, buf: []u8) []const u8 {
     if (options.key_func) |kf| return kf(req);
-    return req.header("x-forwarded-for") orelse req.header("x-real-ip") orelse "unknown";
+    return clientKeyBuf(req, buf);
 }
 
 fn currentTimestamp() i64 {
-    return std.time.timestamp();
+    return zio.timestamp();
 }
 
 fn remainingRequests(limit: u32, count: u32) u32 {
@@ -138,6 +186,12 @@ fn requestHookWithContext(req: *Request, allocator: std.mem.Allocator, context: 
     const state = contextToState(context) orelse return;
     const observation = try state.observe(req);
     try writeObservation(req, observation);
+    if (observation.exceeded) {
+        // Reject before the handler runs; the response hook adds headers.
+        var response = Response.text("{\"detail\":\"Rate limit exceeded\"}").withStatus(.too_many_requests);
+        response.content_type = "application/json";
+        req.respondEarly(response);
+    }
 }
 
 pub fn responseHook(req: *Request, response: *Response, allocator: std.mem.Allocator) !void {
@@ -162,10 +216,6 @@ fn responseHookWithContext(
 
     if (req.dependency("_rate_exceeded")) |_| {
         const state = contextToState(context) orelse return;
-        response.status = .too_many_requests;
-        response.body = "{\"detail\":\"Rate limit exceeded\"}";
-        response.content_type = "application/json";
-
         var retry_buf: [20]u8 = undefined;
         const retry_after = std.fmt.bufPrint(&retry_buf, "{d}", .{state.options.window_seconds}) catch "60";
         try response.setHeader(allocator, "Retry-After", retry_after);

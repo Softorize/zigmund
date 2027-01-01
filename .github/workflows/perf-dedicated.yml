@@ -7,17 +7,15 @@ on:
 
 jobs:
   perf:
-    runs-on:
-      - self-hosted
-      - linux
-      - x64
-      - perf
+    # No self-hosted perf runner is registered; hosted runners keep the
+    # schedule alive; gate in shared mode on noisy hosted hardware.
+    runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - uses: goto-bus-stop/setup-zig@v2
+      - uses: mlugg/setup-zig@v2
         with:
-          version: 0.15.2
+          version: 0.16.0
       - name: Run perf benchmark families (strict)
         env:
-          PERF_GATE_MODE: strict
+          PERF_GATE_MODE: shared
         run: sh tools/perf/run_perf_suite.sh

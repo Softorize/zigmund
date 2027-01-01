@@ -39,7 +39,7 @@ pub fn applyComputedFields(
         .object => |*object| {
             for (computed_fields) |entry| {
                 const computed_value = try entry.compute(object.*, allocator);
-                try object.put(entry.name, computed_value);
+                try object.put(allocator, entry.name, computed_value);
             }
         },
         .array => |*array| {
@@ -179,7 +179,7 @@ pub fn renamePathField(
 
                 const removed = object.fetchSwapRemove(split.head) orelse return;
                 if (object.get(alias) == null) {
-                    try object.put(alias, removed.value);
+                    try object.put(allocator, alias, removed.value);
                 }
                 return;
             }
@@ -283,22 +283,16 @@ pub fn pruneNullValues(allocator: std.mem.Allocator, value: *std.json.Value) !vo
             }
 
             for (remove_keys.items) |key| {
-                _ = object.swapRemove(key);
+                // orderedRemove keeps the model's field order in the output.
+                _ = object.orderedRemove(key);
             }
         },
         .array => |*array| {
-            var idx: usize = 0;
-            while (idx < array.items.len) : (idx += 1) {
-                try pruneNullValues(allocator, &array.items[idx]);
+            // Pydantic's exclude_none drops None-valued *fields* only; null
+            // items inside lists are data and are preserved.
+            for (array.items) |*item| {
+                try pruneNullValues(allocator, item);
             }
-
-            var write_idx: usize = 0;
-            for (array.items) |item| {
-                if (item == .null) continue;
-                array.items[write_idx] = item;
-                write_idx += 1;
-            }
-            array.items.len = write_idx;
         },
         else => {},
     }

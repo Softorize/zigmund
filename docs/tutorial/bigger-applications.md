@@ -81,7 +81,7 @@ pub fn main() !void {
         .tags = &.{"users"},
     });
 
-    try app.listen();
+    try app.serve(.{});
 }
 ```
 

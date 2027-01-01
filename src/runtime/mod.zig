@@ -7,3 +7,6 @@ pub const extractProxyInfo = @import("proxy.zig").extractProxyInfo;
 pub const extractProxyInfoWithConfig = @import("proxy.zig").extractProxyInfoWithConfig;
 pub const server = @import("server.zig");
 pub const websocket = @import("websocket.zig");
+pub const io = @import("io.zig");
+pub const socket_io = @import("socket_io.zig");
+pub const signals = @import("signals.zig");

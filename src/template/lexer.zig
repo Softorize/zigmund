@@ -466,7 +466,7 @@ pub const Lexer = struct {
         if (self.tokens.items.len > 0) {
             const last = &self.tokens.items[self.tokens.items.len - 1];
             if (last.type == .text) {
-                last.value = std.mem.trimRight(u8, last.value, " \t\n\r");
+                last.value = std.mem.trimEnd(u8, last.value, " \t\n\r");
             }
         }
     }

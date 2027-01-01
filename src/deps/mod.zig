@@ -1,4 +1,5 @@
 const std = @import("std");
+const zio = @import("../runtime/io.zig");
 const types = @import("../core/types.zig");
 const Request = @import("../http/request.zig").Request;
 const security = @import("../security/mod.zig");
@@ -27,7 +28,7 @@ pub const Registry = struct {
     allocator: std.mem.Allocator,
     entries: std.ArrayListUnmanaged(Entry) = .empty,
     app_cache: std.StringHashMapUnmanaged([]u8) = .empty,
-    app_cache_lock: std.Thread.Mutex = .{},
+    app_cache_lock: zio.Mutex = .{},
 
     const Entry = struct {
         name: []u8,

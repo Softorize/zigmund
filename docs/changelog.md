@@ -4,6 +4,36 @@ All notable changes to Zigmund are documented here, organized by feature area.
 
 ---
 
+## Unreleased: enterprise hardening (Zig 0.16)
+
+### Platform
+- Migrate to Zig 0.16 `std.Io` (networking, files, clocks, synchronization, entropy) and the 0.16 build API; CI pinned to 0.16.0.
+- New connection runtime: one concurrent task per connection, total header/body deadlines, pipelining, CL+TE smuggling rejection, back-off on fd exhaustion.
+- SIGINT/SIGTERM graceful shutdown with readiness draining.
+- `zigmund.cli.run(init, &app)`: the CLI (`serve`, `routes`, `openapi`, `dev`, ...) now drives your own app.
+- All source-file unit tests now run in `zig build test` (they were previously not referenced by the test root).
+
+### Security
+- Request middleware can short-circuit (`req.respondEarly`); CSRF, rate limiting, trusted host, HTTPS redirect and CORS preflight now reject before the handler runs.
+- Template auto-escaping is preserved through filters and `~`/`+` concatenation; `tojson` is HTML/script safe; `TemplatesIntegration.render` escapes values (use `.raw` for trusted HTML).
+- Header/cookie CR-LF injection guards; cookies default to `SameSite=Lax`.
+- Proxy headers are no longer trusted by default; right-most untrusted `X-Forwarded-For` hop with CIDR allowlists.
+- Rate limiter keys on the client IP (not raw headers) with TTL/size-capped storage.
+- CORS never reflects arbitrary origins with credentials.
+- Sessions: bounded store with TTL sweep, atomic validation, `sessionRegenerate`/`sessionDestroy`.
+- CSRF: constant-time compare, form-field tokens, no query-string tokens.
+- JWT: `exp` required by default, float NumericDate support, 32-byte minimum HS256 key.
+- WebSocket upgrades run request middleware; same-origin by default when no allowlist is configured.
+- New `securityHeadersMw` (HSTS, nosniff, frame options, referrer policy, COOP/CORP, optional CSP) and `zigmund.password` (Argon2id).
+- Static files refuse symlinks escaping the root; validation errors no longer echo raw bodies; request IDs are validated before being reflected.
+
+### HTTP & features
+- 405 with `Allow`, automatic HEAD and OPTIONS, percent-decoded path params, enum parameters (also documented in OpenAPI), `400` for malformed targets.
+- Real chunked streaming (`Response.streaming`, `Response.fileStream`) and live SSE (`Response.eventStreamLive`, `writeSseEvent`); large static files are streamed.
+- Prometheus `zigmund_http_request_duration_seconds` histogram, route-template labels, `<unmatched>` bucket and series cap.
+- W3C trace context: server spans, `traceresponse` header, `traceparent_out` for downstream propagation.
+- `.get()` / `.getOr()` accessors on parameter markers; Accept-Encoding q-values; background tasks keep running after one fails; TestClient responses no longer borrow freed request memory.
+
 ## Documentation
 
 - Rewrite README ([#44](https://github.com/Softorize/zigmund/pull/44))

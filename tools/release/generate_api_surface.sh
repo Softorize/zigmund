@@ -8,6 +8,6 @@ cd "$ROOT_DIR"
 
 rg -n '^pub (const|fn) ' src/zigmund.zig \
   | sed -E 's/^[0-9]+:pub (const|fn) ([A-Za-z0-9_]+).*/\2/' \
-  | sort -u > "$OUT_PATH"
+  | LC_ALL=C sort -u > "$OUT_PATH"
 
 echo "wrote $OUT_PATH"

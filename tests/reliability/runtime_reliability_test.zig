@@ -1,5 +1,7 @@
 const std = @import("std");
+const zio = @import("zigmund").runtime.io;
 const zigmund = @import("zigmund");
+const tnet = zigmund.testing.net;
 
 const ServeThreadCtx = struct {
     app: *zigmund.App,
@@ -13,27 +15,7 @@ fn serveThread(ctx: *ServeThreadCtx) void {
     };
 }
 
-fn reservePort() !u16 {
-    const address = try std.net.Address.resolveIp("127.0.0.1", 0);
-    var listener = try address.listen(.{
-        .reuse_address = true,
-    });
-    defer listener.deinit();
-    return listener.listen_address.getPort();
-}
 
-fn connectWithRetry(address: std.net.Address) !std.net.Stream {
-    var attempt: usize = 0;
-    while (attempt < 30) : (attempt += 1) {
-        const stream = std.net.tcpConnectToAddress(address) catch |err| {
-            if (attempt + 1 >= 30) return err;
-            std.Thread.sleep(25 * std.time.ns_per_ms);
-            continue;
-        };
-        return stream;
-    }
-    return error.ConnectionFailed;
-}
 
 fn parseStatusCode(response: []const u8) ?u16 {
     const line_end = std.mem.indexOf(u8, response, "\r\n") orelse return null;
@@ -66,7 +48,7 @@ fn slowHandler(req: *zigmund.Request, allocator: std.mem.Allocator) !zigmund.Res
 
     var attempts: usize = 0;
     while (!allow_finish.load(.acquire) and attempts < 200) : (attempts += 1) {
-        std.Thread.sleep(5 * std.time.ns_per_ms);
+        zio.sleep(5 * std.time.ns_per_ms);
     }
 
     return zigmund.Response.text("drained");
@@ -79,12 +61,12 @@ const ClientCtx = struct {
 };
 
 fn slowRequestClientThread(ctx: *ClientCtx) void {
-    const address = std.net.Address.resolveIp("127.0.0.1", ctx.port) catch |err| {
+    const address = tnet.address("127.0.0.1", ctx.port) catch |err| {
         ctx.err = err;
         return;
     };
 
-    var stream = connectWithRetry(address) catch |err| {
+    var stream = tnet.connectWithRetry(address) catch |err| {
         ctx.err = err;
         return;
     };
@@ -113,7 +95,7 @@ fn slowRequestClientThread(ctx: *ClientCtx) void {
 }
 
 test "runtime handles connection churn with consistent 200 responses" {
-    const port = try reservePort();
+    const port = try tnet.reservePort();
 
     var app = try zigmund.App.init(std.testing.allocator, .{
         .title = "reliability-churn",
@@ -142,10 +124,10 @@ test "runtime handles connection churn with consistent 200 responses" {
         thread.join();
     }
 
-    const address = try std.net.Address.resolveIp("127.0.0.1", port);
+    const address = try tnet.address("127.0.0.1", port);
     var i: usize = 0;
     while (i < 60) : (i += 1) {
-        var stream = try connectWithRetry(address);
+        var stream = try tnet.connectWithRetry(address);
         defer stream.close();
 
         const request =
@@ -165,7 +147,7 @@ test "runtime handles connection churn with consistent 200 responses" {
 test "runtime drains in-flight request during shutdown" {
     resetDrainFlags();
 
-    const port = try reservePort();
+    const port = try tnet.reservePort();
     var app = try zigmund.App.init(std.testing.allocator, .{
         .title = "reliability-drain",
         .version = "0.0.1",
@@ -195,7 +177,7 @@ test "runtime drains in-flight request during shutdown" {
 
     var spins: usize = 0;
     while (!request_started.load(.acquire) and spins < 400) : (spins += 1) {
-        std.Thread.sleep(5 * std.time.ns_per_ms);
+        zio.sleep(5 * std.time.ns_per_ms);
     }
     try std.testing.expect(request_started.load(.acquire));
 

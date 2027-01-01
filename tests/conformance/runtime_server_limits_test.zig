@@ -1,5 +1,7 @@
 const std = @import("std");
+const zio = @import("zigmund").runtime.io;
 const zigmund = @import("zigmund");
+const tnet = zigmund.testing.net;
 
 const ServeThreadCtx = struct {
     app: *zigmund.App,
@@ -8,7 +10,7 @@ const ServeThreadCtx = struct {
 };
 
 const AuditCapture = struct {
-    mutex: std.Thread.Mutex = .{},
+    mutex: zio.Mutex = .{},
     startup_config_seen: bool = false,
     startup_begin_seen: bool = false,
     startup_complete_seen: bool = false,
@@ -54,39 +56,8 @@ fn serveThread(ctx: *ServeThreadCtx) void {
     };
 }
 
-fn reservePort() !u16 {
-    const address = try std.net.Address.resolveIp("127.0.0.1", 0);
-    var listener = try address.listen(.{
-        .reuse_address = true,
-    });
-    defer listener.deinit();
-    return listener.listen_address.getPort();
-}
 
-fn connectWithRetry(address: std.net.Address) !std.net.Stream {
-    var attempt: usize = 0;
-    while (attempt < 20) : (attempt += 1) {
-        const stream = std.net.tcpConnectToAddress(address) catch |err| {
-            if (attempt + 1 >= 20) return err;
-            std.Thread.sleep(50 * std.time.ns_per_ms);
-            continue;
-        };
-        return stream;
-    }
-    return error.ConnectionFailed;
-}
 
-fn waitReadable(fd: std.posix.fd_t, timeout_ms: i32) !bool {
-    var pfd = [1]std.posix.pollfd{.{
-        .fd = fd,
-        .events = std.posix.POLL.IN,
-        .revents = undefined,
-    }};
-
-    const n = try std.posix.poll(&pfd, timeout_ms);
-    if (n == 0) return false;
-    return (pfd[0].revents & std.posix.POLL.IN) != 0;
-}
 
 fn statusCodeFromResponse(response: []const u8) ?u16 {
     const line_end = std.mem.indexOf(u8, response, "\r\n") orelse return null;
@@ -104,7 +75,7 @@ fn guardrailOkHandler(req: *zigmund.Request, allocator: std.mem.Allocator) !zigm
 }
 
 test "server enforces max_body_bytes with 413 response" {
-    const port = try reservePort();
+    const port = try tnet.reservePort();
 
     var app = try zigmund.App.init(std.testing.allocator, .{
         .title = "runtime-limits",
@@ -133,8 +104,8 @@ test "server enforces max_body_bytes with 413 response" {
         thread.join();
     }
 
-    const address = try std.net.Address.resolveIp("127.0.0.1", port);
-    var stream = try connectWithRetry(address);
+    const address = try tnet.address("127.0.0.1", port);
+    var stream = try tnet.connectWithRetry(address);
     defer stream.close();
 
     const body = "abcdefghijklmnopqrstuvwxyz";
@@ -147,7 +118,7 @@ test "server enforces max_body_bytes with 413 response" {
 
     try stream.writeAll(request);
 
-    const readable = try waitReadable(stream.handle, 2_000);
+    const readable = try tnet.waitReadable(stream.handle, 2_000);
     try std.testing.expect(readable);
 
     var read_buf: [4096]u8 = undefined;
@@ -157,7 +128,7 @@ test "server enforces max_body_bytes with 413 response" {
 }
 
 test "server enforces body_timeout_ms with 408 response" {
-    const port = try reservePort();
+    const port = try tnet.reservePort();
 
     var app = try zigmund.App.init(std.testing.allocator, .{
         .title = "runtime-body-timeout",
@@ -189,8 +160,8 @@ test "server enforces body_timeout_ms with 408 response" {
         thread.join();
     }
 
-    const address = try std.net.Address.resolveIp("127.0.0.1", port);
-    var stream = try connectWithRetry(address);
+    const address = try tnet.address("127.0.0.1", port);
+    var stream = try tnet.connectWithRetry(address);
     defer stream.close();
 
     const request =
@@ -201,7 +172,7 @@ test "server enforces body_timeout_ms with 408 response" {
         "ab";
     try stream.writeAll(request);
 
-    const readable = try waitReadable(stream.handle, 2_000);
+    const readable = try tnet.waitReadable(stream.handle, 2_000);
     try std.testing.expect(readable);
 
     var read_buf: [4096]u8 = undefined;
@@ -211,7 +182,7 @@ test "server enforces body_timeout_ms with 408 response" {
 }
 
 test "server enforces max_header_bytes with 431 response" {
-    const port = try reservePort();
+    const port = try tnet.reservePort();
 
     var app = try zigmund.App.init(std.testing.allocator, .{
         .title = "runtime-header-limits",
@@ -240,8 +211,8 @@ test "server enforces max_header_bytes with 431 response" {
         thread.join();
     }
 
-    const address = try std.net.Address.resolveIp("127.0.0.1", port);
-    var stream = try connectWithRetry(address);
+    const address = try tnet.address("127.0.0.1", port);
+    var stream = try tnet.connectWithRetry(address);
     defer stream.close();
 
     const large_header = "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx";
@@ -254,7 +225,7 @@ test "server enforces max_header_bytes with 431 response" {
 
     try stream.writeAll(request);
 
-    const readable = try waitReadable(stream.handle, 2_000);
+    const readable = try tnet.waitReadable(stream.handle, 2_000);
     try std.testing.expect(readable);
 
     var read_buf: [4096]u8 = undefined;
@@ -264,7 +235,7 @@ test "server enforces max_header_bytes with 431 response" {
 }
 
 test "server enforces max_query_bytes with 414 response" {
-    const port = try reservePort();
+    const port = try tnet.reservePort();
 
     var app = try zigmund.App.init(std.testing.allocator, .{
         .title = "runtime-query-limits",
@@ -293,8 +264,8 @@ test "server enforces max_query_bytes with 414 response" {
         thread.join();
     }
 
-    const address = try std.net.Address.resolveIp("127.0.0.1", port);
-    var stream = try connectWithRetry(address);
+    const address = try tnet.address("127.0.0.1", port);
+    var stream = try tnet.connectWithRetry(address);
     defer stream.close();
 
     const request =
@@ -303,7 +274,7 @@ test "server enforces max_query_bytes with 414 response" {
         "\r\n";
     try stream.writeAll(request);
 
-    const readable = try waitReadable(stream.handle, 2_000);
+    const readable = try tnet.waitReadable(stream.handle, 2_000);
     try std.testing.expect(readable);
 
     var read_buf: [4096]u8 = undefined;
@@ -313,7 +284,7 @@ test "server enforces max_query_bytes with 414 response" {
 }
 
 test "route guardrails can override global header body and query limits" {
-    const port = try reservePort();
+    const port = try tnet.reservePort();
 
     var app = try zigmund.App.init(std.testing.allocator, .{
         .title = "runtime-route-guardrails",
@@ -356,14 +327,14 @@ test "route guardrails can override global header body and query limits" {
         thread.join();
     }
 
-    const address = try std.net.Address.resolveIp("127.0.0.1", port);
+    const address = try tnet.address("127.0.0.1", port);
     const long_query = "term=abcdefghijklmnopqrstuvwxyz";
     const medium_body = "abcdefghijklmnopqrstuvwxyz";
     const long_header_value = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789";
 
     // Strict route should use global query limit (8 bytes) and fail.
     {
-        var stream = try connectWithRetry(address);
+        var stream = try tnet.connectWithRetry(address);
         defer stream.close();
 
         const request = try std.fmt.allocPrint(
@@ -374,7 +345,7 @@ test "route guardrails can override global header body and query limits" {
         defer std.testing.allocator.free(request);
         try stream.writeAll(request);
 
-        try std.testing.expect(try waitReadable(stream.handle, 2_000));
+        try std.testing.expect(try tnet.waitReadable(stream.handle, 2_000));
         var read_buf: [4096]u8 = undefined;
         const n = try stream.read(&read_buf);
         try std.testing.expect(n > 0);
@@ -383,7 +354,7 @@ test "route guardrails can override global header body and query limits" {
 
     // Relaxed route should override query limit and pass.
     {
-        var stream = try connectWithRetry(address);
+        var stream = try tnet.connectWithRetry(address);
         defer stream.close();
 
         const request = try std.fmt.allocPrint(
@@ -394,7 +365,7 @@ test "route guardrails can override global header body and query limits" {
         defer std.testing.allocator.free(request);
         try stream.writeAll(request);
 
-        try std.testing.expect(try waitReadable(stream.handle, 2_000));
+        try std.testing.expect(try tnet.waitReadable(stream.handle, 2_000));
         var read_buf: [4096]u8 = undefined;
         const n = try stream.read(&read_buf);
         try std.testing.expect(n > 0);
@@ -403,7 +374,7 @@ test "route guardrails can override global header body and query limits" {
 
     // Strict route should enforce route-level header limit (64 bytes) and fail.
     {
-        var stream = try connectWithRetry(address);
+        var stream = try tnet.connectWithRetry(address);
         defer stream.close();
 
         const request = try std.fmt.allocPrint(
@@ -414,7 +385,7 @@ test "route guardrails can override global header body and query limits" {
         defer std.testing.allocator.free(request);
         try stream.writeAll(request);
 
-        try std.testing.expect(try waitReadable(stream.handle, 2_000));
+        try std.testing.expect(try tnet.waitReadable(stream.handle, 2_000));
         var read_buf: [4096]u8 = undefined;
         const n = try stream.read(&read_buf);
         try std.testing.expect(n > 0);
@@ -423,7 +394,7 @@ test "route guardrails can override global header body and query limits" {
 
     // Relaxed route should override header limit and pass.
     {
-        var stream = try connectWithRetry(address);
+        var stream = try tnet.connectWithRetry(address);
         defer stream.close();
 
         const request = try std.fmt.allocPrint(
@@ -434,7 +405,7 @@ test "route guardrails can override global header body and query limits" {
         defer std.testing.allocator.free(request);
         try stream.writeAll(request);
 
-        try std.testing.expect(try waitReadable(stream.handle, 2_000));
+        try std.testing.expect(try tnet.waitReadable(stream.handle, 2_000));
         var read_buf: [4096]u8 = undefined;
         const n = try stream.read(&read_buf);
         try std.testing.expect(n > 0);
@@ -443,7 +414,7 @@ test "route guardrails can override global header body and query limits" {
 
     // Strict route should use global body limit (8 bytes) and fail.
     {
-        var stream = try connectWithRetry(address);
+        var stream = try tnet.connectWithRetry(address);
         defer stream.close();
 
         const request = try std.fmt.allocPrint(
@@ -454,7 +425,7 @@ test "route guardrails can override global header body and query limits" {
         defer std.testing.allocator.free(request);
         try stream.writeAll(request);
 
-        try std.testing.expect(try waitReadable(stream.handle, 2_000));
+        try std.testing.expect(try tnet.waitReadable(stream.handle, 2_000));
         var read_buf: [4096]u8 = undefined;
         const n = try stream.read(&read_buf);
         try std.testing.expect(n > 0);
@@ -463,7 +434,7 @@ test "route guardrails can override global header body and query limits" {
 
     // Relaxed route should override body limit and pass.
     {
-        var stream = try connectWithRetry(address);
+        var stream = try tnet.connectWithRetry(address);
         defer stream.close();
 
         const request = try std.fmt.allocPrint(
@@ -474,7 +445,7 @@ test "route guardrails can override global header body and query limits" {
         defer std.testing.allocator.free(request);
         try stream.writeAll(request);
 
-        try std.testing.expect(try waitReadable(stream.handle, 2_000));
+        try std.testing.expect(try tnet.waitReadable(stream.handle, 2_000));
         var read_buf: [4096]u8 = undefined;
         const n = try stream.read(&read_buf);
         try std.testing.expect(n > 0);
@@ -483,7 +454,7 @@ test "route guardrails can override global header body and query limits" {
 }
 
 test "requestShutdown stops server loop gracefully" {
-    const port = try reservePort();
+    const port = try tnet.reservePort();
 
     var app = try zigmund.App.init(std.testing.allocator, .{
         .title = "runtime-shutdown",
@@ -505,7 +476,7 @@ test "requestShutdown stops server loop gracefully" {
     };
 
     const thread = try std.Thread.spawn(.{}, serveThread, .{&serve_ctx});
-    std.Thread.sleep(50 * std.time.ns_per_ms);
+    zio.sleep(50 * std.time.ns_per_ms);
 
     app.requestShutdown();
     thread.join();
@@ -514,7 +485,7 @@ test "requestShutdown stops server loop gracefully" {
 }
 
 test "header_timeout_ms closes connections that do not start headers in time" {
-    const port = try reservePort();
+    const port = try tnet.reservePort();
 
     var app = try zigmund.App.init(std.testing.allocator, .{
         .title = "runtime-header-timeout",
@@ -545,11 +516,11 @@ test "header_timeout_ms closes connections that do not start headers in time" {
         thread.join();
     }
 
-    const address = try std.net.Address.resolveIp("127.0.0.1", port);
-    var stream = try connectWithRetry(address);
+    const address = try tnet.address("127.0.0.1", port);
+    var stream = try tnet.connectWithRetry(address);
     defer stream.close();
 
-    std.Thread.sleep(125 * std.time.ns_per_ms);
+    zio.sleep(125 * std.time.ns_per_ms);
 
     const request =
         "GET /ping HTTP/1.1\r\n" ++
@@ -561,7 +532,7 @@ test "header_timeout_ms closes connections that do not start headers in time" {
         else => return err,
     };
 
-    const readable = try waitReadable(stream.handle, 500);
+    const readable = try tnet.waitReadable(stream.handle, 500);
     try std.testing.expect(readable);
 
     var read_buf: [1024]u8 = undefined;
@@ -573,7 +544,7 @@ test "header_timeout_ms closes connections that do not start headers in time" {
 }
 
 test "audit sink emits startup config and lifecycle events during serve" {
-    const port = try reservePort();
+    const port = try tnet.reservePort();
 
     var app = try zigmund.App.init(std.testing.allocator, .{
         .title = "runtime-audit",
@@ -615,7 +586,7 @@ test "audit sink emits startup config and lifecycle events during serve" {
     };
 
     const thread = try std.Thread.spawn(.{}, serveThread, .{&serve_ctx});
-    std.Thread.sleep(75 * std.time.ns_per_ms);
+    zio.sleep(75 * std.time.ns_per_ms);
 
     app.requestShutdown();
     thread.join();

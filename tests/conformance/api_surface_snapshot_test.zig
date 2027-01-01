@@ -1,4 +1,5 @@
 const std = @import("std");
+const zio = @import("zigmund").runtime.io;
 
 fn isIdentChar(ch: u8) bool {
     return std.ascii.isAlphabetic(ch) or std.ascii.isDigit(ch) or ch == '_';
@@ -66,14 +67,14 @@ fn freeNames(allocator: std.mem.Allocator, names: [][]u8) void {
 
 test "public api surface matches snapshot" {
     const allocator = std.testing.allocator;
-    const source = try std.fs.cwd().readFileAlloc(
+    const source = try zio.readFileAlloc(
         allocator,
         "src/zigmund.zig",
         2 * 1024 * 1024,
     );
     defer allocator.free(source);
 
-    const snapshot = try std.fs.cwd().readFileAlloc(
+    const snapshot = try zio.readFileAlloc(
         allocator,
         "tools/release/api-surface-v0.txt",
         2 * 1024 * 1024,

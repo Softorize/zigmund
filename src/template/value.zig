@@ -228,7 +228,7 @@ test "Value truthiness" {
     try std.testing.expect(!(Value{ .integer = 0 }).isTruthy());
     try std.testing.expect((Value{ .boolean = true }).isTruthy());
     try std.testing.expect(!(Value{ .boolean = false }).isTruthy());
-    try std.testing.expect(!(Value.none).isTruthy());
+    try std.testing.expect(!(@as(Value, .none)).isTruthy());
 }
 
 test "Value toString" {

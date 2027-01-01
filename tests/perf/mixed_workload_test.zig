@@ -1,4 +1,5 @@
 const std = @import("std");
+const zio = @import("zigmund").runtime.io;
 const zigmund = @import("zigmund");
 
 fn health(req: *zigmund.Request, allocator: std.mem.Allocator) !zigmund.Response {
@@ -62,7 +63,7 @@ test "perf mixed workload: representative route mix throughput" {
     var client = zigmund.TestClient.init(perf_allocator, &app);
     const iterations: usize = 6_000;
 
-    var timer = try std.time.Timer.start();
+    var timer = zio.Timer.start();
     var i: usize = 0;
     while (i < iterations) : (i += 1) {
         const bucket = i % 10;

@@ -12,7 +12,7 @@ The `ServerConfig` struct controls the low-level behavior of the HTTP server. Al
 |---|---|---|---|
 | `host` | `[]const u8` | `"127.0.0.1"` | Bind address. Use `"0.0.0.0"` to listen on all interfaces. |
 | `port` | `u16` | `8000` | TCP port number. |
-| `worker_count` | `usize` | `0` | Number of worker threads. `0` means auto-detect based on available CPU cores. |
+| `worker_count` | `usize` | `0` | Number of acceptor tasks sharing the listening socket (`0` = 1). Connections are always served concurrently, one `std.Io` task each. |
 | `recv_buffer_size` | `usize` | `16384` (16 KB) | Per-connection receive buffer size. |
 | `send_buffer_size` | `usize` | `16384` (16 KB) | Per-connection send buffer size. |
 | `max_header_bytes` | `usize` | `65536` (64 KB) | Maximum allowed request header size. Requests exceeding this receive a `431 Request Header Fields Too Large` response. Set to `0` to disable. |
@@ -22,15 +22,17 @@ The `ServerConfig` struct controls the low-level behavior of the HTTP server. Al
 | `overload_retry_after_seconds` | `u32` | `1` | Value of the `Retry-After` header sent with 503 responses. Set to `0` to omit the header. |
 | `accept_poll_interval_ms` | `i32` | `250` | Polling interval for the accept loop, in milliseconds. Controls how frequently workers check for shutdown signals between connections. |
 | `header_timeout_ms` | `i32` | `10000` (10 s) | Time allowed for the client to send request headers on a new connection. Set to `-1` to disable. |
-| `body_timeout_ms` | `i32` | `10000` (10 s) | Socket receive timeout applied while reading the request body. Set to `-1` to disable. |
+| `body_timeout_ms` | `i32` | `10000` (10 s) | Total deadline for reading the request body (plain TCP; per-read on TLS). Slow bodies get `408`. Set to `-1` to disable. |
 | `write_timeout_ms` | `i32` | `10000` (10 s) | Socket send timeout applied while writing the response. Set to `-1` to disable. |
 | `idle_timeout_ms` | `i32` | `30000` (30 s) | Keep-alive idle timeout. Connections idle longer than this are closed. Set to `-1` to disable. |
 | `shutdown_grace_period_ms` | `u64` | `30000` (30 s) | Time to wait for active requests to complete during graceful shutdown. After this period, remaining connections are forcibly closed. |
-| `reuse_address` | `bool` | `true` | Enable `SO_REUSEADDR` on the listening socket. |
-| `trusted_proxy_headers` | `bool` | `true` | Whether to trust proxy-related headers. |
+| `reuse_address` | `bool` | `true` | Enable `SO_REUSEADDR`/`SO_REUSEPORT` on the listening socket. |
+| `kernel_backlog` | `u31` | `1024` | Listen backlog passed to the kernel. |
+| `install_signal_handlers` | `bool` | `true` | SIGINT/SIGTERM trigger graceful shutdown (a second signal exits immediately). |
+| `trusted_proxy_headers` | `bool` | `false` | Honour `Forwarded`/`X-Forwarded-*`. Enable only behind a reverse proxy, together with `trusted_proxy_cidrs`. |
 | `trusted_proxy_forwarded_header` | `bool` | `true` | Trust the standard `Forwarded` header. |
 | `trusted_proxy_x_forwarded_headers` | `bool` | `true` | Trust `X-Forwarded-For`, `X-Forwarded-Proto`, and related headers. |
-| `trusted_proxy_cidrs` | `[]const []const u8` | `&.{}` | CIDR ranges of trusted proxies. Empty means all proxies are trusted when `trusted_proxy_headers` is enabled. |
+| `trusted_proxy_cidrs` | `[]const []const u8` | `&.{}` | CIDR ranges of trusted proxies. When set, only these peers' headers are honoured and the client IP is the right-most untrusted `X-Forwarded-For` hop. Empty means every peer is trusted when `trusted_proxy_headers` is enabled. |
 | `tls` | `?TlsConfig` | `null` | TLS configuration. Set to enable HTTPS directly in Zigmund. |
 
 ---
@@ -58,15 +60,15 @@ try app.serve(.{
 });
 ```
 
-### Worker Count
+### Concurrency Model
 
-When `worker_count` is set to `0` (the default), Zigmund calls `std.Thread.getCpuCount()` to detect the number of available CPU cores and spawns that many workers. In containerized environments, set this explicitly to match your CPU limit:
+Zigmund runs on Zig 0.16 `std.Io`. Each accepted connection becomes its own concurrent task, so a slow or idle keep-alive client only occupies its own task and never blocks other connections. Pass the `Io` your `main(init: std.process.Init)` receives (via `zigmund.cli.run(init, &app)` or `zigmund.runtime.io.set(init.io)`); otherwise Zigmund creates a `std.Io.Threaded` instance.
+
+`worker_count` sets how many acceptor tasks share the listening socket (one is enough for most deployments). Bound total concurrency with `max_connections`:
 
 ```zig
-.worker_count = 4,
+.max_connections = 10_000,
 ```
-
-A single-threaded mode is used when the resolved worker count is 1.
 
 ### Connection Limits
 
@@ -140,11 +142,11 @@ Setting `min_version` to `.tls_1_3` with `max_version` set to `null` enforces TL
 
 ## Graceful Shutdown
 
-Zigmund supports graceful shutdown through a callback mechanism. When a shutdown signal is received:
+`App.serve` installs SIGINT/SIGTERM handlers (disable with `install_signal_handlers = false`), and `app.requestShutdown()` triggers the same path programmatically. When shutdown starts:
 
-1. The server stops accepting new connections.
+1. The server stops accepting new connections and `/health/ready` returns `503` so load balancers drain traffic.
 2. New connections that arrive during shutdown receive a `503 Service Unavailable` response with the message "server shutting down".
-3. Active requests are allowed to complete.
+3. Active requests are allowed to complete; idle keep-alive connections are closed.
 4. After `shutdown_grace_period_ms` elapses, remaining connections are forcibly terminated.
 
 The `shutdown_grace_period_ms` setting controls how long the server waits for in-flight requests. Set this to a value that covers your longest expected request:

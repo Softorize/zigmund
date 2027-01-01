@@ -142,11 +142,11 @@ test "default_response_class redirect is applied at runtime" {
 }
 
 test "default_response_class file is applied at runtime" {
-    try std.fs.cwd().writeFile(.{
+    try std.Io.Dir.cwd().writeFile(std.testing.io, .{
         .sub_path = file_path,
         .data = "file payload",
     });
-    defer std.fs.cwd().deleteFile(file_path) catch {};
+    defer std.Io.Dir.cwd().deleteFile(std.testing.io, file_path) catch {};
 
     var app = try zigmund.App.init(std.testing.allocator, .{
         .title = "response-runtime-file",

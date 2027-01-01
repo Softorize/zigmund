@@ -187,6 +187,17 @@ pub fn Depends(comptime provider: anytype, opts: DependsOptions) type {
         pub const dependency_name = opts.name;
 
         value: ?ValueType = null,
+
+        /// The injected value. Required parameters are always injected before
+        /// the handler runs, so this never fails for them.
+        pub inline fn get(self: @This()) ValueType {
+            return self.value.?;
+        }
+
+        /// The injected value, or `fallback` when none was provided.
+        pub inline fn getOr(self: @This(), fallback: ValueType) ValueType {
+            return self.value orelse fallback;
+        }
     };
 }
 
@@ -232,6 +243,17 @@ fn SecurityType(
         pub const optional_security_marker = optional_security;
 
         value: ?ValueType = null,
+
+        /// The injected value. Required parameters are always injected before
+        /// the handler runs, so this never fails for them.
+        pub inline fn get(self: @This()) ValueType {
+            return self.value.?;
+        }
+
+        /// The injected value, or `fallback` when none was provided.
+        pub inline fn getOr(self: @This(), fallback: ValueType) ValueType {
+            return self.value orelse fallback;
+        }
     };
 }
 
@@ -242,6 +264,17 @@ fn ParamType(comptime T: type, comptime location: Location, comptime Opts: type,
         pub const options = opts;
 
         value: ?T = null,
+
+        /// The injected value. Required parameters are always injected before
+        /// the handler runs, so this never fails for them.
+        pub inline fn get(self: @This()) T {
+            return self.value.?;
+        }
+
+        /// The injected value, or `fallback` when none was provided.
+        pub inline fn getOr(self: @This(), fallback: T) T {
+            return self.value orelse fallback;
+        }
     };
 }
 
@@ -272,6 +305,8 @@ test "parameter marker types carry metadata" {
     const q: QueryInt = .{ .value = 1 };
 
     try std.testing.expectEqual(@as(?i64, 1), q.value);
+    try std.testing.expectEqual(@as(i64, 1), q.get());
+    try std.testing.expectEqual(@as(i64, 9), (QueryInt{}).getOr(9));
     try std.testing.expectEqualStrings("page", QueryInt.options.alias.?);
 }
 

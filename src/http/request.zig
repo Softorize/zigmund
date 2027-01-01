@@ -2,6 +2,7 @@ const std = @import("std");
 const BackgroundTasks = @import("../core/background.zig").BackgroundTasks;
 const param_alias = @import("../core/param_alias.zig");
 const state_store = @import("../core/state_store.zig");
+const Response = @import("response.zig").Response;
 
 pub const Request = struct {
     pub const ValidationLocation = enum {
@@ -80,7 +81,7 @@ pub const Request = struct {
     allocator: std.mem.Allocator,
     arena: std.heap.ArenaAllocator,
     raw: ?*std.http.Server.Request = null,
-    peer_address: ?std.net.Address = null,
+    peer_address: ?std.Io.net.IpAddress = null,
     method: std.http.Method,
     target: []const u8,
     path: []const u8,
@@ -109,6 +110,13 @@ pub const Request = struct {
     validation_issues: std.ArrayListUnmanaged(ValidationIssue) = .empty,
     background_tasks: BackgroundTasks,
     background_tasks_ran: bool = false,
+    /// Set by request middleware to answer the request without running the
+    /// route handler (e.g. CSRF/rate-limit/trusted-host rejections, redirects).
+    /// Response middleware still runs on it.
+    early_response: ?Response = null,
+    /// The app whose `prepareRequestContext` last ran for this request
+    /// (mounted sub-apps re-prepare with their own state).
+    context_prepared_by: ?*const anyopaque = null,
 
     pub const BodyError = error{ BodyTooLarge, BodyReadTimeout } || std.http.Server.Request.ExpectContinueError || std.Io.Reader.LimitedAllocError;
 
@@ -128,7 +136,7 @@ pub const Request = struct {
         allocator: std.mem.Allocator,
         raw: *std.http.Server.Request,
         max_body_bytes: usize,
-        peer_address: ?std.net.Address,
+        peer_address: ?std.Io.net.IpAddress,
     ) !Request {
         const split = splitTarget(raw.head.target);
         var req: Request = .{
@@ -188,7 +196,25 @@ pub const Request = struct {
         return req;
     }
 
+    /// Short-circuit the request from a request middleware: the route handler
+    /// is skipped and `response` is sent after response middleware runs.
+    /// Takes ownership of `response`; a previously set early response is freed.
+    pub fn respondEarly(self: *Request, response: Response) void {
+        if (self.early_response) |*previous| previous.deinit(self.allocator);
+        self.early_response = response;
+    }
+
+    pub fn takeEarlyResponse(self: *Request) ?Response {
+        const response = self.early_response;
+        self.early_response = null;
+        return response;
+    }
+
     pub fn deinit(self: *Request) void {
+        if (self.early_response) |*response| {
+            response.deinit(self.allocator);
+            self.early_response = null;
+        }
         self.state.deinit();
         self.arena.deinit();
 
@@ -367,7 +393,8 @@ pub const Request = struct {
                 .field = "body",
                 .message = "Invalid JSON body",
                 .issue_type = "json_invalid",
-                .input = self.body,
+                // Never echo the raw body: it may carry credentials or secrets.
+                .input = null,
             });
             return error.ValidationFailed;
         };
@@ -380,7 +407,8 @@ pub const Request = struct {
                 .field = "body",
                 .message = "Invalid JSON body",
                 .issue_type = "json_invalid",
-                .input = self.body,
+                // Never echo the raw body: it may carry credentials or secrets.
+                .input = null,
             });
             return error.ValidationFailed;
         };
@@ -905,11 +933,11 @@ pub const Request = struct {
         self.correlation_id = self.correlation_id_inline[0..id.len];
     }
 
-    pub fn setPeerAddress(self: *Request, peer_address: std.net.Address) void {
+    pub fn setPeerAddress(self: *Request, peer_address: std.Io.net.IpAddress) void {
         self.peer_address = peer_address;
     }
 
-    pub fn peerAddress(self: *const Request) ?std.net.Address {
+    pub fn peerAddress(self: *const Request) ?std.Io.net.IpAddress {
         return self.peer_address;
     }
 
@@ -1017,7 +1045,8 @@ pub const Request = struct {
                 .field = "file",
                 .message = "Invalid multipart body",
                 .issue_type = "multipart_invalid",
-                .input = self.body,
+                // Never echo the raw body: it may carry credentials or secrets.
+                .input = null,
             });
             return error.ValidationFailed;
         };
@@ -1174,9 +1203,9 @@ pub const Request = struct {
 
     fn parseScalar(comptime T: type, input: []const u8) !T {
         if (T == std.Uri) return std.Uri.parse(input);
-        if (T == std.net.Address) return std.net.Address.parseIp(input, 0);
-        if (T == std.net.Ip4Address) return std.net.Ip4Address.parse(input, 0);
-        if (T == std.net.Ip6Address) return std.net.Ip6Address.parse(input, 0);
+        if (T == std.Io.net.IpAddress) return std.Io.net.IpAddress.parse(input, 0);
+        if (T == std.Io.net.Ip4Address) return std.Io.net.Ip4Address.parse(input, 0);
+        if (T == std.Io.net.Ip6Address) return std.Io.net.Ip6Address.parse(input, 0);
 
         switch (@typeInfo(T)) {
             .optional => |opt| return try parseScalar(opt.child, input),
@@ -1193,6 +1222,7 @@ pub const Request = struct {
                 if (info.size == .slice and info.child == u8) return input;
                 return error.UnsupportedType;
             },
+            .@"enum" => return std.meta.stringToEnum(T, input) orelse error.InvalidEnumValue,
             else => return error.UnsupportedType,
         }
     }

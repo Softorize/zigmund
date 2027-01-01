@@ -80,7 +80,7 @@ pub const SettingsIntegration = struct {
         return loadSettings(self.allocator, self.specs);
     }
 
-    pub fn loadFromEnvMap(self: *const SettingsIntegration, env_map: *const std.process.EnvMap) LoadError!Settings {
+    pub fn loadFromEnvMap(self: *const SettingsIntegration, env_map: *const std.process.Environ.Map) LoadError!Settings {
         return loadSettingsFromEnvMap(self.allocator, self.specs, env_map);
     }
 };
@@ -91,15 +91,31 @@ pub const LoadError = error{
 } || std.mem.Allocator.Error;
 
 pub fn loadSettings(allocator: std.mem.Allocator, specs: []const SettingSpec) LoadError!Settings {
-    var env_map = try std.process.getEnvMap(allocator);
+    // Only the variables named by `specs` are read from the process environment.
+    var env_map = std.process.Environ.Map.init(allocator);
     defer env_map.deinit();
+    for (specs) |spec| {
+        if (processEnv(allocator, spec.env)) |value| {
+            defer allocator.free(value);
+            try env_map.put(spec.env, value);
+        }
+    }
     return loadSettingsFromEnvMap(allocator, specs, &env_map);
+}
+
+fn processEnv(allocator: std.mem.Allocator, name: []const u8) ?[]u8 {
+    const builtin = @import("builtin");
+    if (!builtin.link_libc) return null;
+    const name_z = allocator.dupeZ(u8, name) catch return null;
+    defer allocator.free(name_z);
+    const raw = std.c.getenv(name_z.ptr) orelse return null;
+    return allocator.dupe(u8, std.mem.span(raw)) catch null;
 }
 
 pub fn loadSettingsFromEnvMap(
     allocator: std.mem.Allocator,
     specs: []const SettingSpec,
-    env_map: *const std.process.EnvMap,
+    env_map: *const std.process.Environ.Map,
 ) LoadError!Settings {
     var out: Settings = .{ .allocator = allocator };
     errdefer out.deinit();
@@ -126,7 +142,7 @@ pub fn loadSettingsFromEnvMap(
     return out;
 }
 
-fn selectValue(spec: SettingSpec, env_map: *const std.process.EnvMap) LoadError!?[]const u8 {
+fn selectValue(spec: SettingSpec, env_map: *const std.process.Environ.Map) LoadError!?[]const u8 {
     if (env_map.get(spec.env)) |raw| {
         if (raw.len > 0 or spec.allow_empty) return raw;
         if (spec.default_value) |fallback| return fallback;
@@ -140,7 +156,7 @@ fn selectValue(spec: SettingSpec, env_map: *const std.process.EnvMap) LoadError!
 }
 
 test "settings load with defaults and typed getters" {
-    var env_map = std.process.EnvMap.init(std.testing.allocator);
+    var env_map = std.process.Environ.Map.init(std.testing.allocator);
     defer env_map.deinit();
 
     try env_map.put("APP_NAME", "zigmund");

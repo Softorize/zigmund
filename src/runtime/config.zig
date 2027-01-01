@@ -40,14 +40,23 @@ pub const ServerConfig = struct {
     idle_timeout_ms: i32 = 30_000,
     shutdown_grace_period_ms: u64 = 30_000,
     reuse_address: bool = true,
-    trusted_proxy_headers: bool = true,
+    /// Install SIGINT/SIGTERM handlers that trigger graceful shutdown.
+    install_signal_handlers: bool = true,
+    /// Listen backlog passed to the kernel.
+    kernel_backlog: u31 = 1024,
+    /// Honour `Forwarded` / `X-Forwarded-*` headers. Off by default: only
+    /// enable behind a reverse proxy, ideally together with `trusted_proxy_cidrs`.
+    trusted_proxy_headers: bool = false,
     trusted_proxy_forwarded_header: bool = true,
     trusted_proxy_x_forwarded_headers: bool = true,
     trusted_proxy_cidrs: []const []const u8 = &.{},
     tls: ?TlsConfig = null,
 
+    /// Number of acceptor tasks sharing the listening socket. Connections are
+    /// always served concurrently (one task per connection), independent of
+    /// this value; `max_connections` bounds total concurrency.
     pub fn resolvedWorkerCount(self: ServerConfig) usize {
         if (self.worker_count != 0) return self.worker_count;
-        return std.Thread.getCpuCount() catch 1;
+        return 1;
     }
 };

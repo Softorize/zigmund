@@ -24,3 +24,6 @@ pub const HttpsRedirectConfig = https_redirect.HttpsRedirectConfig;
 pub const ContentNegotiationConfig = content_negotiation.ContentNegotiationConfig;
 pub const ContentType = content_negotiation.ContentType;
 pub const TrustedHostConfig = trusted_host.TrustedHostConfig;
+pub const security_headers = @import("security_headers.zig");
+pub const SecurityHeadersConfig = security_headers.SecurityHeadersConfig;
+pub const HstsOptions = security_headers.HstsOptions;

@@ -139,6 +139,14 @@ pub const Router = struct {
     pub fn findHttp(self: *const Router, request: *Request) !?*const HttpRoute {
         const route_method = types.RouteMethod.fromHttpMethod(request.method) orelse return null;
 
+        if (try self.findHttpForMethod(request, route_method)) |route| return route;
+        // RFC 9110 §9.3.2: HEAD is served by the GET handler when no explicit
+        // HEAD route exists (the runtime omits the body).
+        if (route_method == .HEAD) return self.findHttpForMethod(request, .GET);
+        return null;
+    }
+
+    fn findHttpForMethod(self: *const Router, request: *Request, route_method: types.RouteMethod) !?*const HttpRoute {
         for (self.http_routes.items) |*route| {
             request.path_params.clearRetainingCapacity();
             if (route.method != route_method) continue;
@@ -149,6 +157,22 @@ pub const Router = struct {
 
         request.path_params.clearRetainingCapacity();
         return null;
+    }
+
+    /// Methods registered for routes whose path matches `request.path`
+    /// (for `405 Method Not Allowed` + `Allow`). HEAD is implied by GET and
+    /// OPTIONS is always answered.
+    pub fn allowedMethods(self: *const Router, request: *Request) !std.EnumSet(types.RouteMethod) {
+        var set = std.EnumSet(types.RouteMethod).initEmpty();
+        for (self.http_routes.items) |*route| {
+            if (try matchPath(route.path, request.path, request)) set.insert(route.method);
+        }
+        request.path_params.clearRetainingCapacity();
+        if (set.count() != 0) {
+            if (set.contains(.GET)) set.insert(.HEAD);
+            set.insert(.OPTIONS);
+        }
+        return set;
     }
 
     pub fn findWebSocket(self: *const Router, path: []const u8, request: *Request) !?*const WebSocketRoute {
@@ -276,7 +300,10 @@ pub const Router = struct {
             if (parseParamSegment(p.value)) |param| {
                 switch (param.kind) {
                     .single => {
-                        try request.setPathParam(param.name, c.value);
+                        // Decode after splitting so an encoded "%2F" stays
+                        // inside this segment instead of creating a new one.
+                        const decoded = try percentDecodeSegment(request, c.value) orelse return false;
+                        try request.setPathParam(param.name, decoded);
                         continue;
                     },
                     .path => {
@@ -285,14 +312,43 @@ pub const Router = struct {
                         if (has_more_pattern_segments) return false;
 
                         const remaining = concrete_trimmed[c.start..];
-                        try request.setPathParam(param.name, remaining);
+                        const decoded = try percentDecodeSegment(request, remaining) orelse return false;
+                        try request.setPathParam(param.name, decoded);
                         return true;
                     },
                 }
             }
 
-            if (!std.mem.eql(u8, p.value, c.value)) return false;
+            if (!std.mem.eql(u8, p.value, c.value)) {
+                if (std.mem.indexOfScalar(u8, c.value, '%') == null) return false;
+                const decoded = try percentDecodeSegment(request, c.value) orelse return false;
+                if (!std.mem.eql(u8, p.value, decoded)) return false;
+            }
         }
+    }
+
+    /// Percent-decodes a path segment into the request arena. Returns null for
+    /// malformed escapes (treated as a non-match). Segments without '%' are
+    /// returned as-is without allocating.
+    fn percentDecodeSegment(request: *Request, raw: []const u8) !?[]const u8 {
+        if (std.mem.indexOfScalar(u8, raw, '%') == null) return raw;
+        const out = try request.arena.allocator().alloc(u8, raw.len);
+        var i: usize = 0;
+        var o: usize = 0;
+        while (i < raw.len) {
+            if (raw[i] == '%') {
+                if (i + 2 >= raw.len) return null;
+                const hi = std.fmt.charToDigit(raw[i + 1], 16) catch return null;
+                const lo = std.fmt.charToDigit(raw[i + 2], 16) catch return null;
+                out[o] = (hi << 4) | lo;
+                i += 3;
+            } else {
+                out[o] = raw[i];
+                i += 1;
+            }
+            o += 1;
+        }
+        return out[0..o];
     }
 
     fn normalizeHttpHandler(handler: anytype) HttpHandler {

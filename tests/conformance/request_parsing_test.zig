@@ -17,15 +17,15 @@ test "typed request parsing helpers" {
     try std.testing.expectEqual(@as(u32, 5), try req.paramAs(u32, "item_id"));
 
     const next = try req.queryAs(std.Uri, "next");
-    var host_buf: [64]u8 = undefined;
-    try std.testing.expectEqualStrings("example.com", try next.getHost(&host_buf));
+    var host_buf: [std.Io.net.HostName.max_len]u8 = undefined;
+    try std.testing.expectEqualStrings("example.com", (try next.getHost(&host_buf)).bytes);
 
-    const ip = try req.queryAs(std.net.Ip4Address, "ip");
-    try std.testing.expectEqual(@as(u16, 0), ip.getPort());
+    const ip = try req.queryAs(std.Io.net.Ip4Address, "ip");
+    try std.testing.expectEqual(@as(u16, 0), ip.port);
     try std.testing.expectFmt("127.0.0.1:0", "{f}", .{ip});
 
-    const peer = try req.queryAs(std.net.Ip6Address, "peer");
-    try std.testing.expectEqual(@as(u16, 0), peer.getPort());
+    const peer = try req.queryAs(std.Io.net.Ip6Address, "peer");
+    try std.testing.expectEqual(@as(u16, 0), peer.port);
     try std.testing.expectFmt("[::1]:0", "{f}", .{peer});
 
     const Body = struct {

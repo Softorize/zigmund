@@ -1,4 +1,5 @@
 const std = @import("std");
+const zio = @import("../runtime/io.zig");
 const core = @import("../core/mod.zig");
 const Request = @import("../http/request.zig").Request;
 const Response = @import("../http/response.zig").Response;
@@ -45,7 +46,7 @@ const Mount = struct {
 };
 
 var mounts: std.ArrayListUnmanaged(Mount) = .empty;
-var mounts_lock: std.Thread.Mutex = .{};
+var mounts_lock: zio.Mutex = .{};
 
 pub fn mountStaticFiles(
     app: *core.App,
@@ -176,7 +177,7 @@ fn serveFromRelativePath(
     const full_path = try std.fs.path.join(allocator, &.{ directory, rel_path });
     defer allocator.free(full_path);
 
-    const stat = std.fs.cwd().statFile(full_path) catch {
+    const stat = zio.statFile(full_path) catch {
         return Response.text("not found").withStatus(.not_found);
     };
 
@@ -184,8 +185,10 @@ fn serveFromRelativePath(
         return Response.text("not found").withStatus(.not_found);
     }
 
-    var response = try Response.fileFromPath(allocator, full_path);
-    errdefer response.deinit(allocator);
+    // Symlinks must not escape the served directory.
+    if (!try isContainedIn(allocator, directory, full_path)) {
+        return Response.text("not found").withStatus(.not_found);
+    }
 
     const etag = try buildEtag(allocator, stat);
     defer allocator.free(etag);
@@ -199,7 +202,6 @@ fn serveFromRelativePath(
         req.header("if-none-match"),
         req.header("if-modified-since"),
     )) |not_modified| {
-        response.deinit(allocator);
         var conditional = not_modified;
         if (options.cache_control) |cache_control| {
             try conditional.setHeader(allocator, "cache-control", cache_control);
@@ -207,12 +209,35 @@ fn serveFromRelativePath(
         return conditional;
     }
 
+    // Conditional check passed without touching file contents. Small files are
+    // buffered; larger ones are streamed in chunks.
+    var response = if (stat.size <= stream_threshold_bytes)
+        try Response.fileFromPath(allocator, full_path)
+    else
+        try Response.fileStream(allocator, full_path, null);
+    errdefer response.deinit(allocator);
+    try response.setHeader(allocator, "x-content-type-options", "nosniff");
+
     try response.setEtag(allocator, etag);
     try response.setLastModified(allocator, last_modified);
     if (options.cache_control) |cache_control| {
         try response.setHeader(allocator, "cache-control", cache_control);
     }
     return response;
+}
+
+/// Files larger than this are streamed instead of loaded into memory.
+pub const stream_threshold_bytes: u64 = 256 * 1024;
+
+fn isContainedIn(allocator: std.mem.Allocator, root: []const u8, path: []const u8) !bool {
+    const io = zio.get();
+    const real_root = std.Io.Dir.cwd().realPathFileAlloc(io, root, allocator) catch return false;
+    defer allocator.free(real_root);
+    const real_path = std.Io.Dir.cwd().realPathFileAlloc(io, path, allocator) catch return false;
+    defer allocator.free(real_path);
+    if (!std.mem.startsWith(u8, real_path, real_root)) return false;
+    if (real_path.len == real_root.len) return true;
+    return real_path[real_root.len] == '/' or std.mem.endsWith(u8, real_root, "/");
 }
 
 fn registerMount(prefix: []const u8, directory: []const u8, options: StaticFilesOptions) !void {
@@ -271,7 +296,7 @@ fn resolveRelativePathForMount(path: []const u8, prefix: []const u8, index_file:
     }
 
     if (std.mem.eql(u8, prefix, "/")) {
-        const trimmed = std.mem.trimLeft(u8, path, "/");
+        const trimmed = std.mem.trimStart(u8, path, "/");
         if (trimmed.len == 0) return index_file;
         return trimmed;
     }
@@ -292,7 +317,7 @@ fn resolveRelativePathFromRoot(path: []const u8, index_file: ?[]const u8) ?[]con
     if (path.len == 0) return null;
     if (std.mem.eql(u8, path, "/")) return index_file;
 
-    const trimmed = std.mem.trimLeft(u8, path, "/");
+    const trimmed = std.mem.trimStart(u8, path, "/");
     if (trimmed.len == 0) return index_file;
     return trimmed;
 }
@@ -327,13 +352,14 @@ fn isSafeRelativePath(rel_path: []const u8, allow_hidden: bool) bool {
     return true;
 }
 
-fn buildEtag(allocator: std.mem.Allocator, stat: std.fs.File.Stat) ![]u8 {
-    const mtime_u64: u64 = if (stat.mtime <= 0) 0 else @as(u64, @intCast(stat.mtime));
+fn buildEtag(allocator: std.mem.Allocator, stat: std.Io.File.Stat) ![]u8 {
+    const mtime_ns = stat.mtime.toNanoseconds();
+    const mtime_u64: u64 = if (mtime_ns <= 0) 0 else @as(u64, @truncate(@as(u96, @intCast(mtime_ns))));
     return std.fmt.allocPrint(allocator, "\"{x}-{x}\"", .{ stat.size, mtime_u64 });
 }
 
-fn buildLastModified(allocator: std.mem.Allocator, stat: std.fs.File.Stat) ![]u8 {
-    const seconds_i128 = @divFloor(stat.mtime, std.time.ns_per_s);
+fn buildLastModified(allocator: std.mem.Allocator, stat: std.Io.File.Stat) ![]u8 {
+    const seconds_i128 = stat.mtime.toSeconds();
     const unix_seconds: u64 = if (seconds_i128 <= 0) 0 else @as(u64, @intCast(seconds_i128));
 
     const epoch_seconds = std.time.epoch.EpochSeconds{ .secs = unix_seconds };
@@ -371,11 +397,11 @@ test "static files mount serves files and index" {
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
 
-    try tmp.dir.makePath("css");
-    try tmp.dir.writeFile(.{ .sub_path = "index.html", .data = "<h1>home</h1>" });
-    try tmp.dir.writeFile(.{ .sub_path = "css/app.css", .data = "body { color: red; }" });
+    try tmp.dir.createDirPath(std.testing.io, "css");
+    try tmp.dir.writeFile(std.testing.io, .{ .sub_path = "index.html", .data = "<h1>home</h1>" });
+    try tmp.dir.writeFile(std.testing.io, .{ .sub_path = "css/app.css", .data = "body { color: red; }" });
 
-    const root = try tmp.dir.realpathAlloc(std.testing.allocator, ".");
+    const root = try tmp.dir.realPathFileAlloc(std.testing.io, ".", std.testing.allocator);
     defer std.testing.allocator.free(root);
 
     var app = try core.App.init(std.testing.allocator, .{
@@ -397,4 +423,28 @@ test "static files mount serves files and index" {
     defer index.deinit(std.testing.allocator);
     try std.testing.expectEqual(.ok, index.status);
     try std.testing.expectEqualStrings("<h1>home</h1>", index.body);
+}
+
+test "static files refuse symlinks escaping the root" {
+    const io = std.testing.io;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try tmp.dir.createDirPath(io, "public");
+    try tmp.dir.writeFile(io, .{ .sub_path = "secret.txt", .data = "top secret" });
+    try tmp.dir.writeFile(io, .{ .sub_path = "public/ok.txt", .data = "ok" });
+    tmp.dir.symLink(io, "../secret.txt", "public/leak.txt", .{}) catch return error.SkipZigTest;
+
+    const root = try tmp.dir.realPathFileAlloc(io, "public", std.testing.allocator);
+    defer std.testing.allocator.free(root);
+
+    var req = try Request.initSynthetic(std.testing.allocator, .GET, "/leak.txt", "");
+    defer req.deinit();
+    var leak = try serveFromRelativePath(&req, std.testing.allocator, root, "leak.txt", .{});
+    defer leak.deinit(std.testing.allocator);
+    try std.testing.expectEqual(std.http.Status.not_found, leak.status);
+
+    var ok = try serveFromRelativePath(&req, std.testing.allocator, root, "ok.txt", .{});
+    defer ok.deinit(std.testing.allocator);
+    try std.testing.expectEqual(std.http.Status.ok, ok.status);
+    try std.testing.expectEqualStrings("ok", ok.body);
 }
