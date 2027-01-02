@@ -90,7 +90,7 @@ fn redirectHandler(req: *zigmund.Request, allocator: std.mem.Allocator) !zigmund
     return zigmund.Response.redirect(allocator, loc, .found);
 }
 
-test "http client does not forward credentials across origins on redirect" {
+test "http client sends caller headers and never forwards them across a redirect" {
     const port = try tnet.reservePort();
     redirect_target_port = port;
     var app = try zigmund.App.init(std.heap.smp_allocator, .{ .title = "upstream", .version = "1" });
@@ -122,7 +122,16 @@ test "http client does not forward credentials across origins on redirect" {
         else => return err,
     };
     defer res.deinit();
+    // With credentials attached the redirect is returned, not followed.
+    try std.testing.expectEqual(std.http.Status.found, res.status);
     try std.testing.expect(std.mem.indexOf(u8, res.body, "secret-token") == null);
+
+    // Caller headers do reach the intended upstream.
+    const direct = try std.testing.allocator.print("http://127.0.0.1:{d}/auth", .{port});
+    defer std.testing.allocator.free(direct);
+    var echoed = try client.send(null, .GET, direct, .{ .headers = &.{.{ .name = "authorization", .value = "Bearer secret-token" }} });
+    defer echoed.deinit();
+    try std.testing.expect(std.mem.indexOf(u8, echoed.body, "Bearer secret-token") != null);
 }
 
 var upstream_healthy: std.atomic.Value(bool) = .init(false);

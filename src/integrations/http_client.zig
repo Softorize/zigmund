@@ -95,6 +95,9 @@ const Breaker = struct {
 pub const SendOptions = struct {
     body: ?[]const u8 = null,
     content_type: ?[]const u8 = null,
+    /// Extra request headers (Authorization, API keys...). When any are set,
+    /// redirects are not followed, so credentials never reach another origin;
+    /// the 3xx response is returned instead.
     headers: []const std.http.Header = &.{},
     /// Override the client-wide timeout for this call.
     timeout_ms: ?u64 = null,
@@ -197,9 +200,8 @@ pub const HttpClient = struct {
             try self.allocator.dupe(u8, path_or_url);
         defer self.allocator.free(url);
 
-        // Caller headers (Authorization, API keys, cookies) are "privileged":
-        // std.http.Client strips them when a redirect leaves the origin.
-        // Only trace-context headers are sent as plain extra headers.
+        // Trace-context headers first; caller headers (which may carry
+        // credentials) are appended in fetchOnce.
         var headers: std.ArrayList(std.http.Header) = .empty;
         defer headers.deinit(self.allocator);
         if (ctx) |inbound| {
@@ -283,6 +285,15 @@ pub const HttpClient = struct {
     fn fetchOnce(self: *HttpClient, method: std.http.Method, url: []const u8, headers: []const std.http.Header, opts: SendOptions) anyerror!ClientResponse {
         var body: CappedWriter = .init(self.allocator, self.options.max_response_bytes);
         defer body.deinit();
+
+        // std.http.Client (0.17) never writes `privileged_headers` to the wire,
+        // so caller headers go out as regular headers. To keep credentials from
+        // following a redirect to another origin, redirects are then not
+        // followed: the 3xx response is returned to the caller.
+        var all_headers: std.ArrayList(std.http.Header) = .empty;
+        defer all_headers.deinit(self.allocator);
+        try all_headers.appendSlice(self.allocator, headers);
+        try all_headers.appendSlice(self.allocator, opts.headers);
         const result = self.inner.fetch(.{
             .location = .{ .url = url },
             .method = method,
@@ -292,8 +303,8 @@ pub const HttpClient = struct {
                 .user_agent = .{ .override = self.options.user_agent },
                 .content_type = if (opts.content_type) |ct| .{ .override = ct } else .default,
             },
-            .extra_headers = headers,
-            .privileged_headers = opts.headers,
+            .extra_headers = all_headers.items,
+            .redirect_behavior = if (opts.headers.len != 0) .unhandled else null,
         }) catch |err| {
             if (body.overflowed) return error.ResponseTooLarge;
             return err;
