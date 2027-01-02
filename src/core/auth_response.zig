@@ -19,6 +19,12 @@ pub fn insufficientScopeResponse(allocator: std.mem.Allocator) Response {
     return response;
 }
 
+/// Authenticated but not allowed (authorization policy denial). No
+/// WWW-Authenticate challenge: re-authenticating would not help (RFC 9110 §15.5.4).
+pub fn forbiddenResponse() Response {
+    return Response.text("forbidden").withStatus(.forbidden);
+}
+
 pub fn challengeForSecurityScheme(scheme: security.OpenApiSecurityScheme) ?[]const u8 {
     return switch (scheme) {
         .http => |http| httpChallenge(http.scheme),
@@ -42,6 +48,7 @@ pub fn dependencyErrorToResponse(allocator: std.mem.Allocator, err: deps.RunErro
     return switch (err) {
         error.Unauthorized => unauthorizedResponse(allocator),
         error.InsufficientScope => insufficientScopeResponse(allocator),
+        error.Forbidden => forbiddenResponse(),
         error.MissingDependency => Response.text("missing dependency").withStatus(.internal_server_error),
         error.DependencyCycleDetected => Response.text("dependency cycle detected").withStatus(.internal_server_error),
         error.DependencyExecutionFailed => Response.text("dependency execution failed").withStatus(.internal_server_error),
@@ -59,5 +66,6 @@ pub fn middlewareErrorToResponse(allocator: std.mem.Allocator, err: anyerror) Re
     if (std.mem.eql(u8, @errorName(err), "InsufficientScope")) {
         return insufficientScopeResponse(allocator);
     }
+    if (std.mem.eql(u8, @errorName(err), "Forbidden")) return forbiddenResponse();
     return Response.text("middleware execution failed").withStatus(.internal_server_error);
 }

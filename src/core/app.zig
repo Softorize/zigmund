@@ -841,6 +841,7 @@ pub const App = struct {
                     switch (err) {
                         error.Unauthorized => self.emitAuthAudit(&req, "websocket_unauthorized", "dependency"),
                         error.InsufficientScope => self.emitAuthAudit(&req, "websocket_insufficient_scope", "dependency"),
+                        error.Forbidden => self.emitAuthAudit(&req, "websocket_forbidden", "dependency"),
                         else => {},
                     }
                     var dep_response = switch (err) {
@@ -1182,6 +1183,10 @@ pub const App = struct {
                     self.emitAuthAudit(req, "http_insufficient_scope", "dependency");
                     return self.insufficientScopeResponseForRoute(req, route.options);
                 }
+                if (err == error.Forbidden) {
+                    self.emitAuthAudit(req, "http_forbidden", "dependency");
+                    return auth_response.forbiddenResponse();
+                }
                 return auth_response.dependencyErrorToResponse(self.allocator, err);
             };
 
@@ -1199,6 +1204,10 @@ pub const App = struct {
                 if (err == error.InsufficientScope) {
                     self.emitAuthAudit(req, "http_insufficient_scope", "handler");
                     return self.insufficientScopeResponseForRoute(req, route.options);
+                }
+                if (err == error.Forbidden) {
+                    self.emitAuthAudit(req, "http_forbidden", "handler");
+                    return auth_response.forbiddenResponse();
                 }
                 if (err == error.DependencyCycleDetected) {
                     return Response.text("dependency cycle detected").withStatus(.internal_server_error);

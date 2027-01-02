@@ -31,6 +31,7 @@
 const std = @import("std");
 const zio = @import("../runtime/io.zig");
 const security = @import("mod.zig");
+const authz = @import("authz.zig");
 const Request = @import("../http/request.zig").Request;
 const http_client = @import("../integrations/http_client.zig");
 
@@ -541,6 +542,10 @@ pub const JwtBearer = struct {
     algorithms: []const Algorithm = &default_algorithms,
     /// Return `error.Unauthorized` (401) instead of null when auth fails.
     auto_error: bool = true,
+    /// Claim holding the caller's roles (array or space-separated string),
+    /// exposed to `zigmund.authz` role policies. Entra ID and Keycloak
+    /// realm exports use `roles`; Auth0 often a namespaced custom claim.
+    roles_claim: ?[]const u8 = "roles",
 
     pub fn authenticate(self: *const JwtBearer, req: *Request) (security.ResolveError || error{OutOfMemory})!?Principal {
         const token = security.bearerTokenFromHeader(req.header("authorization")) orelse {
@@ -562,6 +567,7 @@ pub const JwtBearer = struct {
         };
 
         try applyScopes(req, arena, claims);
+        if (self.roles_claim) |name| try applyRoles(req, arena, claims, name);
         const subject = stringField(claims, "sub");
         if (subject) |sub| try req.setDependencyValueBorrowed("zigmund.auth.subject", sub);
         return .{ .token = token, .subject = subject, .claims = claims };
@@ -581,6 +587,25 @@ fn applyScopes(req: *Request, arena: std.mem.Allocator, claims: std.json.Value) 
                 try joined.appendSlice(arena, item.string);
             }
             try security.setGrantedScopesRaw(req, joined.items);
+        },
+        else => {},
+    }
+}
+
+fn applyRoles(req: *Request, arena: std.mem.Allocator, claims: std.json.Value, name: []const u8) !void {
+    const value = claims.object.get(name) orelse return;
+    switch (value) {
+        .string => |raw| try authz.setRoles(req, raw),
+        .array => |items| {
+            var joined: std.ArrayList(u8) = .empty;
+            for (items.items) |item| {
+                if (item != .string) continue;
+                // A role containing a space cannot be represented; skip it rather than split it.
+                if (std.mem.indexOfScalar(u8, item.string, ' ') != null) continue;
+                if (joined.items.len > 0) try joined.append(arena, ' ');
+                try joined.appendSlice(arena, item.string);
+            }
+            try authz.setRoles(req, joined.items);
         },
         else => {},
     }

@@ -156,6 +156,7 @@ pub const JwtValidationOptions = security.JwtValidationOptions;
 pub const VerifiedHS256Bearer = security.VerifiedHS256Bearer;
 pub const jwt = @import("security/jwt.zig");
 pub const JwtBearer = jwt.JwtBearer;
+pub const authz = @import("security/authz.zig");
 pub const OAuth2PasswordBearer = security.OAuth2PasswordBearer;
 pub const OAuth2ClientCredentialsBearer = security.OAuth2ClientCredentialsBearer;
 pub const OAuth2ImplicitBearer = security.OAuth2ImplicitBearer;
@@ -267,6 +268,7 @@ test {
     _ = @import("schema/mod.zig");
     _ = @import("security/mod.zig");
     _ = @import("security/jwt.zig");
+    _ = @import("security/authz.zig");
     _ = @import("security/password.zig");
     _ = @import("template/ast.zig");
     _ = @import("template/filters.zig");

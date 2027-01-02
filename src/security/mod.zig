@@ -5,6 +5,8 @@ const Request = @import("../http/request.zig").Request;
 pub const ResolveError = error{
     Unauthorized,
     InsufficientScope,
+    /// Authenticated but denied by an authorization policy (403).
+    Forbidden,
     InvalidGrantType,
 };
 

@@ -124,6 +124,7 @@ VersionedRouter
 WebSocketException
 WebSocketRouteOptions
 WebSocketSession
+authz
 bearerTokenFromHeader
 cli
 compressionMw
