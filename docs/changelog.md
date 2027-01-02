@@ -4,6 +4,31 @@ All notable changes to Zigmund are documented here, organized by feature area.
 
 ---
 
+## Unreleased: enterprise round 3
+
+Gap analysis against Spring Boot, ASP.NET Core, NestJS, Django, Rails, Laravel, Phoenix, Go and Rust frameworks.
+
+### Fixes
+- `HttpClient` silently dropped every caller header (Authorization, API keys): `std.http.Client` never writes `privileged_headers`. Caller headers are now sent, and when any are set redirects are not followed (the 3xx is returned), so credentials still never reach another origin.
+
+### Features
+- `zigmund.jwt`: asymmetric JWT verification (RS256/384/512, PS256/384/512, ES256/384, EdDSA) against JWKS, `RemoteKeySet` with timed and unknown-`kid` refresh (rate limited), OIDC discovery with exact issuer match, `JwtBearer` with scopes, roles and subject. `none`/HMAC are never accepted with public keys; `crit` headers are rejected.
+- `zigmund.authz` policies and `error.Forbidden` (403 without a challenge, `http_forbidden` audit event).
+- `zigmund.KvStore`, `MemoryStore`, `zigmund.redis.RedisStore` (RESP2, pooled, AUTH/SELECT, deadlines). `rateLimitMw(.store)` and `idempotencyMw(.store)` share state across replicas (rate limit fails open by default; idempotency fails closed with 503).
+- `HttpClient` circuit breaker and bulkhead.
+- `zigmund.otlp.Exporter` (OTLP/HTTP JSON traces). `TraceEvent` gains `parent_span_id`, `route`, `start_unix_ns`.
+- `zigmund.log` request-scoped JSON logger with redaction; runtime gauges on `/metrics`; `zigmund.info.handler`.
+- Route `.deprecation` (Deprecation/Sunset/Link headers + OpenAPI `deprecated`).
+- Keyset pagination with signed cursors; HS256 and cursor key rotation.
+- `zigmund.Scheduler` (interval + cron, optional single-runner lock via `KvStore`).
+- `zigmund new <name>` project scaffold.
+
+### Notes
+- Redis over TLS (`rediss://`) is not implemented; use a TLS sidecar or a private network.
+- OTLP export covers traces; metrics stay on the Prometheus endpoint (scrape it with the Collector's `prometheus` receiver).
+
+---
+
 ## Unreleased: Zig 0.17
 
 ### Breaking

@@ -36,6 +36,8 @@ pub const RunError = error{
     MissingDependency,
     Unauthorized,
     InsufficientScope,
+    /// Authenticated but not allowed (policy denial): 403.
+    Forbidden,
     DependencyExecutionFailed,
     DependencyCycleDetected,
 };
@@ -218,6 +220,7 @@ pub const Registry = struct {
             const has_prereqs = self.ensurePrerequisites(overrides, req, allocator, spec.depends_on) catch |err| switch (err) {
                 error.Unauthorized => return error.Unauthorized,
                 error.InsufficientScope => return error.InsufficientScope,
+                error.Forbidden => return error.Forbidden,
                 error.DependencyCycleDetected => return error.DependencyCycleDetected,
                 else => return error.DependencyExecutionFailed,
             };
@@ -238,6 +241,7 @@ pub const Registry = struct {
             const maybe_value = entry.resolver(req, allocator) catch |err| switch (err) {
                 error.Unauthorized => return error.Unauthorized,
                 error.InsufficientScope => return error.InsufficientScope,
+                error.Forbidden => return error.Forbidden,
                 else => return error.DependencyExecutionFailed,
             };
 

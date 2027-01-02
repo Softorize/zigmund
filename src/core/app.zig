@@ -1,4 +1,6 @@
 const std = @import("std");
+const http_date = @import("../http/http_date.zig");
+const runtime_stats = @import("../runtime/stats.zig");
 const zio = @import("../runtime/io.zig");
 const types = @import("types.zig");
 const router_mod = @import("router.zig");
@@ -94,6 +96,12 @@ pub const App = struct {
         path: []const u8,
         status: std.http.Status,
         latency_us: u64,
+        /// The caller's span (from an incoming `traceparent`), or "".
+        parent_span_id: []const u8 = "",
+        /// Matched route template (e.g. `/orders/{id}`), or null when unmatched.
+        route: ?[]const u8 = null,
+        /// Wall-clock start of the request, Unix nanoseconds.
+        start_unix_ns: i128 = 0,
     };
 
     pub const AccessLogEvent = struct {
@@ -841,6 +849,7 @@ pub const App = struct {
                     switch (err) {
                         error.Unauthorized => self.emitAuthAudit(&req, "websocket_unauthorized", "dependency"),
                         error.InsufficientScope => self.emitAuthAudit(&req, "websocket_insufficient_scope", "dependency"),
+                        error.Forbidden => self.emitAuthAudit(&req, "websocket_forbidden", "dependency"),
                         else => {},
                     }
                     var dep_response = switch (err) {
@@ -999,6 +1008,8 @@ pub const App = struct {
     }
 
     fn dispatchWithPipeline(self: *App, req: *Request) !Response {
+        _ = runtime_stats.requests_in_flight.fetchAdd(1, .monotonic);
+        defer _ = runtime_stats.requests_in_flight.fetchSub(1, .monotonic);
         self.prepareRequestContext(req) catch |err| {
             return auth_response.middlewareErrorToResponse(self.allocator, err);
         };
@@ -1116,7 +1127,14 @@ pub const App = struct {
 
         if (self.cfg.metrics_url) |metrics_url| {
             if (req.method == .GET and std.mem.eql(u8, req.path, metrics_url)) {
-                const payload = try self.metrics.renderPrometheus(self.allocator);
+                const registry_text = try self.metrics.renderPrometheus(self.allocator);
+                defer self.allocator.free(registry_text);
+                var text: std.ArrayList(u8) = .empty;
+                errdefer text.deinit(self.allocator);
+                try text.appendSlice(self.allocator, registry_text);
+                var w = zio.listWriter(&text, self.allocator);
+                try runtime_stats.renderPrometheus(&w);
+                const payload = try text.toOwnedSlice(self.allocator);
                 return .{
                     .status = .ok,
                     .body = payload,
@@ -1182,6 +1200,10 @@ pub const App = struct {
                     self.emitAuthAudit(req, "http_insufficient_scope", "dependency");
                     return self.insufficientScopeResponseForRoute(req, route.options);
                 }
+                if (err == error.Forbidden) {
+                    self.emitAuthAudit(req, "http_forbidden", "dependency");
+                    return auth_response.forbiddenResponse();
+                }
                 return auth_response.dependencyErrorToResponse(self.allocator, err);
             };
 
@@ -1199,6 +1221,10 @@ pub const App = struct {
                 if (err == error.InsufficientScope) {
                     self.emitAuthAudit(req, "http_insufficient_scope", "handler");
                     return self.insufficientScopeResponseForRoute(req, route.options);
+                }
+                if (err == error.Forbidden) {
+                    self.emitAuthAudit(req, "http_forbidden", "handler");
+                    return auth_response.forbiddenResponse();
                 }
                 if (err == error.DependencyCycleDetected) {
                     return Response.text("dependency cycle detected").withStatus(.internal_server_error);
@@ -1222,6 +1248,7 @@ pub const App = struct {
                 route_response.deinit(self.allocator);
                 return Response.text("internal server error").withStatus(.internal_server_error);
             };
+            if (route.options.deprecation) |dep| self.applyDeprecationHeaders(dep, &route_response);
             return route_response;
         }
 
@@ -1914,7 +1941,7 @@ pub const App = struct {
         }
         const latency_us = observability.elapsedMicros(start_ns);
         self.emitTelemetry(req, response.status, latency_us);
-        self.emitTrace(req, response.status, latency_us);
+        self.emitTrace(req, response.status, latency_us, start_ns);
         self.emitAccessLog(req, response.status, latency_us);
         self.emitMetrics(req, response.status, latency_us);
     }
@@ -1967,7 +1994,7 @@ pub const App = struct {
         }
     }
 
-    fn emitTrace(self: *const App, req: *const Request, status: std.http.Status, latency_us: u64) void {
+    fn emitTrace(self: *const App, req: *const Request, status: std.http.Status, latency_us: u64, start_ns: i128) void {
         if (self.trace_sink == null and !self.cfg.structured_trace_logs) return;
 
         const trace_identity = buildTraceIdentity(req);
@@ -1984,6 +2011,9 @@ pub const App = struct {
             .path = path,
             .status = status,
             .latency_us = latency_us,
+            .parent_span_id = req.dependency("parent_span_id") orelse "",
+            .route = req.dependency("zigmund.route.path_template"),
+            .start_unix_ns = start_ns,
         };
 
         if (self.trace_sink) |sink| {
@@ -2191,6 +2221,22 @@ pub const App = struct {
             .path = req.path,
             .detail = detail,
         });
+    }
+
+    fn applyDeprecationHeaders(self: *App, dep: types.Deprecation, response: *Response) void {
+        if (response.hasHeader("deprecation")) return; // the handler set its own
+        var buf: [96]u8 = undefined;
+        const since = std.fmt.bufPrint(&buf, "@{d}", .{dep.since_unix}) catch return;
+        response.setHeader(self.allocator, "deprecation", since) catch return;
+        if (dep.sunset_unix) |sunset| {
+            var date_buf: [32]u8 = undefined;
+            response.setHeader(self.allocator, "sunset", http_date.format(&date_buf, sunset)) catch return;
+        }
+        if (dep.link) |link| {
+            const value = self.allocator.print("<{s}>; rel=\"deprecation\"; type=\"text/html\"", .{link}) catch return;
+            defer self.allocator.free(value);
+            response.setHeader(self.allocator, "link", value) catch return;
+        }
     }
 
     fn applyResponseModelShaping(

@@ -15,6 +15,7 @@
 //! * rejection of requests carrying both Content-Length and Transfer-Encoding;
 //! * `max_connections` admission control with `503 + Retry-After`.
 const std = @import("std");
+const stats = @import("stats.zig");
 const Io = std.Io;
 const ServerConfig = @import("config.zig").ServerConfig;
 const tls_openssl = @import("tls_openssl.zig");
@@ -57,6 +58,7 @@ pub fn serve(
     should_stop_fn: ?ShouldStopFn,
 ) anyerror!void {
     const io = zio.get();
+    stats.markStarted();
 
     var tls_ctx_storage: ?tls_openssl.Context = null;
     defer {
@@ -162,12 +164,14 @@ fn acceptLoop(listener: *Io.net.Server, conn: *const ConnCtx, connections: *Io.G
         };
 
         if (shutdownRequested(state)) {
+            _ = stats.connections_rejected_total.fetchAdd(1, .monotonic);
             sendShuttingDownResponse(stream.socket.handle, cfg.overload_retry_after_seconds);
             stream.close(io);
             return;
         }
 
         if (cfg.max_connections != 0 and state.active_connections.load(.acquire) >= cfg.max_connections) {
+            _ = stats.connections_rejected_total.fetchAdd(1, .monotonic);
             sendOverloadedResponse(stream.socket.handle, cfg.overload_retry_after_seconds);
             stream.close(io);
             continue;
@@ -185,6 +189,9 @@ fn acceptLoop(listener: *Io.net.Server, conn: *const ConnCtx, connections: *Io.G
 
 fn connectionTask(stream: Io.net.Stream, conn: *const ConnCtx) void {
     defer _ = conn.state.active_connections.fetchSub(1, .acq_rel);
+    _ = stats.connections_accepted_total.fetchAdd(1, .monotonic);
+    _ = stats.connections_active.fetchAdd(1, .monotonic);
+    defer _ = stats.connections_active.fetchSub(1, .monotonic);
     handleConnection(stream, conn) catch |err| {
         std.log.debug("connection closed: {s}", .{@errorName(err)});
     };

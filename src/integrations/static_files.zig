@@ -1,4 +1,5 @@
 const std = @import("std");
+const http_date = @import("../http/http_date.zig");
 const zio = @import("../runtime/io.zig");
 const core = @import("../core/mod.zig");
 const Request = @import("../http/request.zig").Request;
@@ -359,34 +360,9 @@ fn buildEtag(allocator: std.mem.Allocator, stat: std.Io.File.Stat) ![]u8 {
 }
 
 fn buildLastModified(allocator: std.mem.Allocator, stat: std.Io.File.Stat) ![]u8 {
-    const seconds_i128 = stat.mtime.toSeconds();
-    const unix_seconds: u64 = if (seconds_i128 <= 0) 0 else @as(u64, @intCast(seconds_i128));
-
-    const epoch_seconds = std.time.epoch.EpochSeconds{ .secs = unix_seconds };
-    const epoch_day = epoch_seconds.getEpochDay();
-    const year_day = epoch_day.calculateYearDay();
-    const month_day = year_day.calculateMonthDay();
-    const day_seconds = epoch_seconds.getDaySeconds();
-
-    const weekday_names = [_][]const u8{ "Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat" };
-    const month_names = [_][]const u8{ "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec" };
-
-    const weekday_index: usize = @intCast((epoch_day.day + 4) % 7);
-    const month_index: usize = @backingInt(month_day.month) - 1;
-    const day_of_month: u8 = month_day.day_index + 1;
-
-    return allocator.print(
-        "{s}, {d:0>2} {s} {d:0>4} {d:0>2}:{d:0>2}:{d:0>2} GMT",
-        .{
-            weekday_names[weekday_index],
-            day_of_month,
-            month_names[month_index],
-            year_day.year,
-            day_seconds.getHoursIntoDay(),
-            day_seconds.getMinutesIntoHour(),
-            day_seconds.getSecondsIntoMinute(),
-        },
-    );
+    const seconds = stat.mtime.toSeconds();
+    const clamped: i64 = if (seconds <= 0) 0 else @intCast(@min(seconds, std.math.maxInt(i64)));
+    return http_date.formatAlloc(allocator, clamped);
 }
 
 test "static files mount serves files and index" {

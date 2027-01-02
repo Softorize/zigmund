@@ -273,6 +273,18 @@ return zigmund.Response.eventStreamLive(alloc, Ticker, ticker_ctx);
 | Background work | `zigmund.JobQueue`: worker pool, bounded queue, retries with backoff, drain on shutdown |
 | Pagination | `zigmund.pagination.params/response`: validated limit/offset, envelope, RFC 8288 `Link`, `X-Total-Count` |
 | TLS | OpenSSL with ALPN, TLS 1.3 ciphersuites, renegotiation and compression disabled, mTLS |
+| SSO / identity providers | `zigmund.jwt`: RS256/PS256/ES256/ES384/EdDSA verification, JWKS caching with key-rotation refresh, OIDC discovery, `JwtBearer` mapping `scope`/`scp` and `roles` claims |
+| Authorization | `zigmund.authz.policy(fn)`, `requireAnyRole`, `allOf`/`anyOf`: 403 + `http_forbidden` audit event |
+| Multi-replica state | `zigmund.KvStore` with `zigmund.redis.RedisStore`: shared rate limits and idempotency keys across instances |
+| Resilience | `HttpClient` circuit breaker (`error.CircuitOpen`) and bulkhead (`max_concurrent`) |
+| OpenTelemetry | `zigmund.otlp.Exporter`: batched OTLP/HTTP trace export with parent links and HTTP semantic conventions |
+| Logs | `zigmund.log.request(req)`: JSON lines with request/trace/span ids, level filter, secret-field redaction |
+| Runtime metrics | Connections, in-flight requests, process start time, peak RSS (and open fds on Linux) on `/metrics`; `zigmund.info.handler` for `/info` |
+| API lifecycle | `.deprecation = .{ .since_unix, .sunset_unix, .link }`: RFC 9745 `Deprecation`, RFC 8594 `Sunset`, OpenAPI `deprecated` |
+| Keyset pagination | `zigmund.pagination.cursorParams/cursorResponse` with HMAC-signed opaque cursors and key rotation |
+| Key rotation | `VerifiedHS256Bearer.previous_secrets`, cursor `previous_signing_keys` |
+| Scheduling | `zigmund.Scheduler`: intervals and 5-field cron (UTC); with a shared store only one replica runs each tick |
+| Scaffolding | `zigmund new <name>`: service with health, metrics, `/info`, config, test, Dockerfile and CI |
 
 ---
 

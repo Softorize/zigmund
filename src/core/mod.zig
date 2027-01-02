@@ -16,6 +16,7 @@ pub const IncludeRouterOptions = @import("types.zig").IncludeRouterOptions;
 pub const DependencySpec = @import("types.zig").DependencySpec;
 pub const DependencyCacheScope = @import("types.zig").DependencyCacheScope;
 pub const ResponseSpec = @import("types.zig").ResponseSpec;
+pub const Deprecation = @import("types.zig").Deprecation;
 pub const ResponseModelAlias = @import("types.zig").ResponseModelAlias;
 pub const ComputedFieldFn = @import("types.zig").ComputedFieldFn;
 pub const ComputedFieldEntry = @import("types.zig").ComputedFieldEntry;
