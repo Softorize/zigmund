@@ -8,7 +8,7 @@ Zigmund is a high-performance, type-safe web framework for Zig, inspired by Fast
 
 New to Zigmund? Start here:
 
-- [Installation](installation.md) -- Install Zig 0.16.0 and add Zigmund to your project
+- [Installation](installation.md) -- Install Zig 0.17.0 and add Zigmund to your project
 - [First Steps](tutorial/first-steps.md) -- Build your first Zigmund application in minutes
 
 ## Hello World

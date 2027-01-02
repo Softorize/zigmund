@@ -6,7 +6,7 @@ This guide walks you through installing Zig, adding Zigmund to your project, and
 
 ## Prerequisites
 
-- **Zig 0.16.0 or later** -- Download from [ziglang.org/download](https://ziglang.org/download/)
+- **Zig 0.17.0 or later** -- Download from [ziglang.org/download](https://ziglang.org/download/)
 - **OpenSSL development libraries** -- Required for TLS support
   - macOS: `brew install openssl`
   - Ubuntu/Debian: `apt install libssl-dev`
@@ -17,7 +17,7 @@ Verify your Zig installation:
 
 ```bash
 zig version
-# Should print 0.16.0 or later
+# Should print 0.17.0 or later
 ```
 
 ---
@@ -51,20 +51,21 @@ const zigmund_dep = b.dependency("zigmund", .{
 exe.root_module.addImport("zigmund", zigmund_dep.module("zigmund"));
 ```
 
-You also need to link the C libraries that Zigmund depends on:
+That's all the build wiring you need. Zigmund's module links libc, OpenSSL (`ssl`, `crypto`) and zlib (`z`) itself, and on macOS it searches the Homebrew prefixes (`/opt/homebrew`, `/usr/local`) automatically.
+
+You do need the development headers installed:
+
+- Debian/Ubuntu: `sudo apt-get install libssl-dev zlib1g-dev`
+- macOS: `brew install openssl` (zlib ships with the OS)
+
+For an OpenSSL installed somewhere else, pass its prefix through the dependency options:
 
 ```zig
-exe.linkLibC();
-exe.linkSystemLibrary("ssl");
-exe.linkSystemLibrary("crypto");
-exe.linkSystemLibrary("z");
-```
-
-On macOS with Homebrew, you may need to add include and library paths:
-
-```zig
-exe.addIncludePath(.{ .cwd_relative = "/opt/homebrew/include" });
-exe.addLibraryPath(.{ .cwd_relative = "/opt/homebrew/lib" });
+const zigmund_dep = b.dependency("zigmund", .{
+    .target = target,
+    .optimize = optimize,
+    .@"openssl-prefix" = "/opt/openssl",
+});
 ```
 
 ---

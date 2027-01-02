@@ -6,7 +6,6 @@ const source_page = "how-to/general/";
 /// Demonstrates common Zigmund patterns: creating an app, registering
 /// routes with different HTTP methods, adding metadata, and using
 /// typed parameters.
-
 fn appInfo(allocator: std.mem.Allocator) !zigmund.Response {
     return zigmund.Response.json(allocator, .{
         .page = source_page,

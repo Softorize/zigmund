@@ -3,7 +3,7 @@
 **A high-performance, type-safe web framework for Zig -- inspired by FastAPI.**
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
-[![Zig 0.16.0](https://img.shields.io/badge/Zig-0.16.0-f7a41d.svg)](https://ziglang.org)
+[![Zig 0.17.0](https://img.shields.io/badge/Zig-0.17-f7a41d.svg)](https://ziglang.org)
 [![FastAPI Parity: 118/118](https://img.shields.io/badge/FastAPI_Parity-118%2F118-brightgreen.svg)](#project-status)
 
 Zigmund brings the developer experience of FastAPI to the Zig ecosystem: declarative parameter extraction, automatic OpenAPI generation, compile-time dependency injection, and a batteries-included middleware stack -- all with the performance and safety guarantees of native Zig.
@@ -23,7 +23,7 @@ Zigmund brings the developer experience of FastAPI to the Zig ecosystem: declara
 | **In-process TestClient** | Send requests directly to your app in tests -- no socket, no port, deterministic results |
 | **Response Model Filtering** | Shape outgoing JSON to match a declared response model, stripping internal fields automatically |
 | **Router Composition** | Mount sub-routers with prefix, tags, and shared dependencies -- build large APIs from small, testable pieces |
-| **Concurrent `std.Io` Runtime** | One task per connection on Zig 0.16 `std.Io`, admission control, total header/body deadlines, graceful SIGTERM drain, native OpenSSL/TLS |
+| **Concurrent `std.Io` Runtime** | One task per connection on Zig 0.17 `std.Io`, admission control, total header/body deadlines, graceful SIGTERM drain, native OpenSSL/TLS |
 | **Streaming & SSE** | Real chunked streaming responses, live Server-Sent Events, and streamed static files with bounded memory |
 | **Production Observability** | Prometheus histograms with bounded cardinality, W3C trace-context server spans, structured JSON access logs |
 | **Secure by Default** | Early-reject CSRF/rate-limit/trusted-host middleware, security-headers middleware (HSTS, CSP, nosniff), header-injection guards, Argon2id password hashing |
@@ -38,7 +38,7 @@ Add Zigmund as a dependency using the Zig package manager:
 zig fetch --save=zigmund https://github.com/Softorize/zigmund/archive/refs/heads/main.tar.gz
 ```
 
-Then wire it into your `build.zig` (Zigmund links libc, OpenSSL and zlib):
+Then wire it into your `build.zig`. The module links libc, OpenSSL and zlib itself, so the import is all you need:
 
 ```zig
 const zigmund_dep = b.dependency("zigmund", .{
@@ -46,13 +46,11 @@ const zigmund_dep = b.dependency("zigmund", .{
     .optimize = optimize,
 });
 exe.root_module.addImport("zigmund", zigmund_dep.module("zigmund"));
-exe.root_module.link_libc = true;
-exe.root_module.linkSystemLibrary("ssl", .{});
-exe.root_module.linkSystemLibrary("crypto", .{});
-exe.root_module.linkSystemLibrary("z", .{});
 ```
 
-Requires **Zig 0.16.0** or later.
+The OpenSSL and zlib development headers must be installed (`libssl-dev zlib1g-dev` on Debian/Ubuntu, `brew install openssl` on macOS). For a custom OpenSSL location pass `.@"openssl-prefix" = "/path"` in the `b.dependency` options.
+
+Requires **Zig 0.17.0** or later.
 
 ---
 
@@ -223,7 +221,7 @@ zig build check                 # Compile without running (type-check)
 
 ## Project Status
 
-Zigmund targets Zig 0.16 and covers 118/118 FastAPI documentation topics with runnable examples (the parity gate checks that every example exists and is not a stub), including:
+Zigmund targets Zig 0.17 and covers 118/118 FastAPI documentation topics with runnable examples (the parity gate checks that every example exists and is not a stub), including:
 
 - All parameter types (query, path, header, cookie, body, form, file)
 - Dependency injection with cleanup and scoping

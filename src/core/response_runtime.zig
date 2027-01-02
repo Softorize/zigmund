@@ -10,8 +10,8 @@ pub fn serializeValue(req: *const Request, allocator: std.mem.Allocator, value: 
 
 pub fn routeStatusCode(req: *const Request) std.http.Status {
     const raw = req.dependency("zigmund.route.status_code") orelse return .ok;
-    const code = std.fmt.parseInt(u16, raw, 10) catch return .ok;
-    return @enumFromInt(code);
+    const code = std.fmt.parseInt(u10, raw, 10) catch return .ok;
+    return @fromBackingInt(code);
 }
 
 fn serializeValueWithClass(
@@ -95,7 +95,7 @@ fn textBodyFromValue(allocator: std.mem.Allocator, value: anytype) ![]u8 {
             textBodyFromValue(allocator, inner)
         else
             allocator.dupe(u8, ""),
-        .bool, .int, .comptime_int, .float, .comptime_float => std.fmt.allocPrint(allocator, "{}", .{value}),
+        .bool, .int, .comptime_int, .float, .comptime_float => allocator.print("{}", .{value}),
         .@"enum" => allocator.dupe(u8, @tagName(value)),
         .pointer => |ptr| blk: {
             if (ptr.size == .slice and ptr.child == u8) break :blk allocator.dupe(u8, value);

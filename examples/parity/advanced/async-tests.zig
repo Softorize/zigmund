@@ -7,7 +7,6 @@ const source_page = "advanced/async-tests/";
 /// Zig does not have async/await like Python, but TestClient provides
 /// synchronous request dispatch that exercises the full handler pipeline
 /// without starting a network server.
-
 fn getItems(_: *zigmund.Request, allocator: std.mem.Allocator) !zigmund.Response {
     return zigmund.Response.json(allocator, .{
         .page = source_page,
@@ -46,7 +45,6 @@ fn createItem(req: *zigmund.Request, allocator: std.mem.Allocator) !zigmund.Resp
 ///   var post_resp = try client.post("/advanced/async-tests/items", "{}");
 ///   defer post_resp.deinit(std.testing.allocator);
 ///   // verify post_resp.status == .created
-
 pub fn buildExample(app: *zigmund.App) !void {
     try app.get("/advanced/async-tests/items", getItems, .{
         .summary = "List items for TestClient integration testing",

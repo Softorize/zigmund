@@ -1,7 +1,7 @@
 const std = @import("std");
 const Request = @import("../http/request.zig").Request;
 const Response = @import("../http/response.zig").Response;
-const c = @cImport(@cInclude("zlib.h"));
+const c = @import("c");
 
 pub const CompressionOptions = struct {
     /// Minimum body size in bytes to trigger compression.

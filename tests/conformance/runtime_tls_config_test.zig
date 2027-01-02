@@ -135,9 +135,9 @@ test "https round-trip with keep-alive and request bodies" {
     defer tmp.cleanup();
     const dir = try tmp.dir.realPathFileAlloc(std.testing.io, ".", std.testing.allocator);
     defer std.testing.allocator.free(dir);
-    const cert = try std.fmt.allocPrint(std.testing.allocator, "{s}/cert.pem", .{dir});
+    const cert = try std.testing.allocator.print("{s}/cert.pem", .{dir});
     defer std.testing.allocator.free(cert);
-    const key = try std.fmt.allocPrint(std.testing.allocator, "{s}/key.pem", .{dir});
+    const key = try std.testing.allocator.print("{s}/key.pem", .{dir});
     defer std.testing.allocator.free(key);
 
     const gen = try runTool(&.{ "openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-keyout", key, "-out", cert, "-days", "1", "-subj", "/CN=localhost" });
@@ -165,9 +165,9 @@ test "https round-trip with keep-alive and request bodies" {
     var probe = try tnet.connectWithRetry(try tnet.address("127.0.0.1", port));
     probe.close();
 
-    const url_health = try std.fmt.allocPrint(std.testing.allocator, "https://127.0.0.1:{d}/health", .{port});
+    const url_health = try std.testing.allocator.print("https://127.0.0.1:{d}/health", .{port});
     defer std.testing.allocator.free(url_health);
-    const url_echo = try std.fmt.allocPrint(std.testing.allocator, "https://127.0.0.1:{d}/echo", .{port});
+    const url_echo = try std.testing.allocator.print("https://127.0.0.1:{d}/echo", .{port});
     defer std.testing.allocator.free(url_echo);
 
     // Two requests on one connection (keep-alive), the second with a body.

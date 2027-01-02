@@ -7,7 +7,6 @@ const source_page = "how-to/testing-database/";
 /// SqlSessionProvider registers a dependency that provides database
 /// sessions with automatic cleanup. For testing, dependency overrides
 /// can replace the real database with a test double.
-
 const DbSession = zigmund.SqlSessionProvider("postgres://app@localhost/mydb");
 
 fn listUsers(req: *zigmund.Request, allocator: std.mem.Allocator) !zigmund.Response {

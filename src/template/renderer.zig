@@ -268,7 +268,7 @@ pub const Renderer = struct {
                 defer self.arena.free(ls);
                 const rs = try right.toString(self.arena);
                 defer self.arena.free(rs);
-                const result = try std.fmt.allocPrint(self.arena, "{s}{s}", .{ ls, rs });
+                const result = try self.arena.print("{s}{s}", .{ ls, rs });
                 return concatSafety(left, right, result);
             },
         };
@@ -304,7 +304,7 @@ pub const Renderer = struct {
                     defer self.arena.free(ls);
                     const rs = try right.toString(self.arena);
                     defer self.arena.free(rs);
-                    break :blk concatSafety(left, right, try std.fmt.allocPrint(self.arena, "{s}{s}", .{ ls, rs }));
+                    break :blk concatSafety(left, right, try self.arena.print("{s}{s}", .{ ls, rs }));
                 }
                 if (left == .float or right == .float) {
                     break :blk Value{ .float = left.toFloat() + right.toFloat() };

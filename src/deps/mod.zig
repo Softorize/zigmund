@@ -20,9 +20,9 @@ pub const Dependant = struct {
 /// dependency registered under one of these names still runs (its result
 /// replaces the seeded value) instead of being short-circuited by it.
 pub const framework_seeded_names = [_][]const u8{
-    "client_ip",  "scheme",  "host",     "request_id", "correlation_id",
-    "trace_context", "tracestate", "baggage", "trace_id", "span_id",
-    "trace_flags", "parent_span_id", "traceparent_out",
+    "client_ip",     "scheme",         "host",            "request_id", "correlation_id",
+    "trace_context", "tracestate",     "baggage",         "trace_id",   "span_id",
+    "trace_flags",   "parent_span_id", "traceparent_out",
 };
 
 fn isFrameworkSeeded(name: []const u8) bool {
@@ -31,7 +31,6 @@ fn isFrameworkSeeded(name: []const u8) bool {
     }
     return false;
 }
-
 
 pub const RunError = error{
     MissingDependency,

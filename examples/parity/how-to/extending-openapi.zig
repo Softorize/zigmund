@@ -6,7 +6,6 @@ const source_page = "how-to/extending-openapi/";
 /// Demonstrates OpenAPI extensions using x- prefixed custom fields.
 /// Extensions can be added at the app level (AppConfig.openapi_extensions)
 /// and at the route level (RouteOptions.openapi_extensions).
-
 fn appExtensionsInfo(allocator: std.mem.Allocator) !zigmund.Response {
     return zigmund.Response.json(allocator, .{
         .page = source_page,

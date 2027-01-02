@@ -55,8 +55,7 @@ pub fn renderSwagger(
     if (cfg.oauth2_redirect_url) |redirect_url| {
         const url_json = try jsonString(allocator, redirect_url);
         defer allocator.free(url_json);
-        oauth2_redirect_line = try std.fmt.allocPrint(
-            allocator,
+        oauth2_redirect_line = try allocator.print(
             "oauth2RedirectUrl: {s},\n        ",
             .{url_json},
         );
@@ -147,7 +146,7 @@ fn applyReplacements(
 }
 
 fn jsonString(allocator: std.mem.Allocator, value: []const u8) ![]u8 {
-    return std.fmt.allocPrint(allocator, "{f}", .{std.json.fmt(value, .{})});
+    return allocator.print("{f}", .{std.json.fmt(value, .{})});
 }
 
 fn escapeHtml(allocator: std.mem.Allocator, value: []const u8) ![]u8 {

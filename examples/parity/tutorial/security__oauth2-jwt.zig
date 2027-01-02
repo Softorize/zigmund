@@ -71,7 +71,7 @@ fn issueToken(
     const iat = zio.timestamp();
     const exp = iat + 3600; // 1-hour expiry
 
-    const payload_json = try std.fmt.allocPrint(allocator, "{{\"sub\":\"{s}\",\"iss\":\"zigmund-demo\",\"iat\":{d},\"exp\":{d}}}", .{
+    const payload_json = try allocator.print("{{\"sub\":\"{s}\",\"iss\":\"zigmund-demo\",\"iat\":{d},\"exp\":{d}}}", .{
         form.username,
         iat,
         exp,
@@ -103,7 +103,7 @@ fn makeHs256Jwt(
     const payload = try encodeBase64UrlNoPad(allocator, payload_json);
     defer allocator.free(payload);
 
-    const signing_input = try std.fmt.allocPrint(allocator, "{s}.{s}", .{ header, payload });
+    const signing_input = try allocator.print("{s}.{s}", .{ header, payload });
     defer allocator.free(signing_input);
 
     var signature: [HmacSha256.mac_length]u8 = undefined;
@@ -112,7 +112,7 @@ fn makeHs256Jwt(
     const encoded_sig = try encodeBase64UrlNoPad(allocator, &signature);
     defer allocator.free(encoded_sig);
 
-    return std.fmt.allocPrint(allocator, "{s}.{s}.{s}", .{ header, payload, encoded_sig });
+    return allocator.print("{s}.{s}.{s}", .{ header, payload, encoded_sig });
 }
 
 fn encodeBase64UrlNoPad(allocator: std.mem.Allocator, data: []const u8) ![]u8 {

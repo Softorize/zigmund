@@ -163,7 +163,7 @@ pub const Router = struct {
     /// (for `405 Method Not Allowed` + `Allow`). HEAD is implied by GET and
     /// OPTIONS is always answered.
     pub fn allowedMethods(self: *const Router, request: *Request) !std.EnumSet(types.RouteMethod) {
-        var set = std.EnumSet(types.RouteMethod).initEmpty();
+        var set = std.EnumSet(types.RouteMethod).empty;
         for (self.http_routes.items) |*route| {
             if (try matchPath(route.path, request.path, request)) set.insert(route.method);
         }
@@ -409,10 +409,10 @@ pub const Router = struct {
     fn isDirectWebSocketHandlerType(comptime T: type) bool {
         if (@typeInfo(T) != .@"fn") return false;
         const info = @typeInfo(T).@"fn";
-        if (info.params.len != 3) return false;
-        if (info.params[0].type != *websocket.Connection) return false;
-        if (info.params[1].type != *Request) return false;
-        if (info.params[2].type != std.mem.Allocator) return false;
+        if (info.param_types.len != 3) return false;
+        if (info.param_types[0] != *websocket.Connection) return false;
+        if (info.param_types[1] != *Request) return false;
+        if (info.param_types[2] != std.mem.Allocator) return false;
         if (info.return_type == null) return false;
 
         const ret = info.return_type.?;
@@ -425,10 +425,10 @@ pub const Router = struct {
     fn isRouteWrapperType(comptime T: type) bool {
         if (@typeInfo(T) != .@"fn") return false;
         const info = @typeInfo(T).@"fn";
-        if (info.params.len != 3) return false;
-        if (info.params[0].type != *Request) return false;
-        if (info.params[1].type != HttpHandler) return false;
-        if (info.params[2].type != std.mem.Allocator) return false;
+        if (info.param_types.len != 3) return false;
+        if (info.param_types[0] != *Request) return false;
+        if (info.param_types[1] != HttpHandler) return false;
+        if (info.param_types[2] != std.mem.Allocator) return false;
         if (info.return_type == null) return false;
 
         const ret = info.return_type.?;
@@ -441,9 +441,9 @@ pub const Router = struct {
     fn isLegacyWebSocketHandlerType(comptime T: type) bool {
         if (@typeInfo(T) != .@"fn") return false;
         const info = @typeInfo(T).@"fn";
-        if (info.params.len != 2) return false;
-        if (info.params[0].type != *websocket.Connection) return false;
-        if (info.params[1].type != std.mem.Allocator) return false;
+        if (info.param_types.len != 2) return false;
+        if (info.param_types[0] != *websocket.Connection) return false;
+        if (info.param_types[1] != std.mem.Allocator) return false;
         if (info.return_type == null) return false;
 
         const ret = info.return_type.?;
@@ -456,9 +456,9 @@ pub const Router = struct {
     fn isDirectHttpHandlerType(comptime T: type) bool {
         if (@typeInfo(T) != .@"fn") return false;
         const info = @typeInfo(T).@"fn";
-        if (info.params.len != 2) return false;
-        if (info.params[0].type != *Request) return false;
-        if (info.params[1].type != std.mem.Allocator) return false;
+        if (info.param_types.len != 2) return false;
+        if (info.param_types[0] != *Request) return false;
+        if (info.param_types[1] != std.mem.Allocator) return false;
         if (info.return_type == null) return false;
 
         const ret = info.return_type.?;

@@ -6,7 +6,6 @@ const source_page = "how-to/configure-swagger-ui/";
 /// Demonstrates Swagger UI customization through SwaggerUiConfig.
 /// Available fields: title, persist_authorization, deep_linking,
 /// display_operation_id, doc_expansion (.list/.full/.none), theme (.light/.dark).
-
 fn swaggerConfigInfo(allocator: std.mem.Allocator) !zigmund.Response {
     return zigmund.Response.json(allocator, .{
         .page = source_page,

@@ -10,7 +10,7 @@ A multi-stage build produces a minimal final image by separating the build envir
 
 ```dockerfile
 # Stage 1: Build
-FROM ghcr.io/ziglang/zig:0.16.0 AS builder
+FROM ghcr.io/ziglang/zig:0.17.1 AS builder
 
 WORKDIR /app
 

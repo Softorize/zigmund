@@ -117,8 +117,7 @@ pub fn responseHook(req: *Request, response: *Response, allocator: std.mem.Alloc
             .lax => "Lax",
             .none => "None",
         };
-        const cookie = try std.fmt.allocPrint(
-            allocator,
+        const cookie = try allocator.print(
             "{s}={s}; Path={s}; SameSite={s}{s}",
             .{
                 global_options.cookie_name,

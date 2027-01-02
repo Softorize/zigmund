@@ -20,7 +20,7 @@ const UserOut = struct {
             .string => |s| s,
             else => "",
         } else "";
-        const full = try std.fmt.allocPrint(allocator, "{s} {s}", .{ first, last });
+        const full = try allocator.print("{s} {s}", .{ first, last });
         return .{ .string = full };
     }
 

@@ -709,8 +709,7 @@ fn renderCloudPlan(allocator: std.mem.Allocator, app: *zigmund.App, provider: Cl
         .flyio => "{\"kind\":\"flyio\",\"command\":\"flyctl deploy\",\"artifact_files\":[\"Dockerfile\",\"fly.toml\"],\"execute_supported\":true}",
     };
 
-    return std.fmt.allocPrint(
-        allocator,
+    return allocator.print(
         "{{\"framework\":{f},\"provider\":{f},\"app_title\":{f},\"app_version\":{f},\"http_routes\":{d},\"websocket_routes\":{d},\"openapi_bytes\":{d},\"serve_hint\":{{\"command\":\"zig build run -- serve\",\"host\":\"127.0.0.1\",\"port\":8000}},\"deploy\":{s}}}",
         .{
             std.json.fmt("zigmund", .{}),
@@ -819,7 +818,7 @@ fn emitCloudScaffold(
 
     try std.Io.Dir.cwd().createDirPath(zio.get(), dir_path);
 
-    const dockerfile_path = try std.fmt.allocPrint(allocator, "{s}/Dockerfile", .{dir_path});
+    const dockerfile_path = try allocator.print("{s}/Dockerfile", .{dir_path});
     defer allocator.free(dockerfile_path);
     try writeFile(dockerfile_path, dockerfileTemplate());
 
@@ -830,14 +829,14 @@ fn emitCloudScaffold(
         const fly_toml = try renderFlyToml(allocator, app_slug);
         defer allocator.free(fly_toml);
 
-        const fly_toml_path = try std.fmt.allocPrint(allocator, "{s}/fly.toml", .{dir_path});
+        const fly_toml_path = try allocator.print("{s}/fly.toml", .{dir_path});
         defer allocator.free(fly_toml_path);
         try writeFile(fly_toml_path, fly_toml);
     }
 }
 
 fn dockerfileTemplate() []const u8 {
-    return 
+    return
     \\FROM alpine:3.20
     \\RUN apk add --no-cache libgcc libstdc++ openssl
     \\WORKDIR /app
@@ -849,8 +848,7 @@ fn dockerfileTemplate() []const u8 {
 }
 
 fn renderFlyToml(allocator: std.mem.Allocator, app_slug: []const u8) ![]u8 {
-    return std.fmt.allocPrint(
-        allocator,
+    return allocator.print(
         "app = \"{s}\"\nprimary_region = \"iad\"\n\n[build]\n  dockerfile = \"Dockerfile\"\n\n[http_service]\n  internal_port = 8000\n  force_https = true\n  auto_start_machines = true\n  auto_stop_machines = \"stop\"\n  min_machines_running = 0\n  processes = [\"app\"]\n",
         .{app_slug},
     );
@@ -898,9 +896,8 @@ fn usage() !void {
 }
 
 fn renderSbom(allocator: std.mem.Allocator, app: *zigmund.App) ![]u8 {
-    return std.fmt.allocPrint(
-        allocator,
-        "{{\"bomFormat\":\"CycloneDX\",\"specVersion\":\"1.5\",\"version\":1,\"metadata\":{{\"component\":{{\"type\":\"application\",\"name\":{f},\"version\":{f},\"licenses\":[{{\"license\":{{\"id\":\"MIT\"}}}}]}}}},\"components\":[{{\"type\":\"framework\",\"name\":\"zig\",\"version\":{f}}},{{\"type\":\"library\",\"name\":\"openssl\",\"version\":\"runtime\"}}]}}",
+    return allocator.print(
+        "{{\"bomFormat\":\"CycloneDX\",\"specVersion\":\"1.5\",\"version\":1,\"metadata\":{{\"component\":{{\"type\":\"application\",\"name\":{f},\"version\":{f},\"licenses\":[{{\"license\":{{\"id\":\"MIT\"}}}}]}}}},\"components\":[{{\"type\":\"framework\",\"name\":\"zig\",\"version\":{f}}},{{\"type\":\"library\",\"name\":\"openssl\",\"version\":\"runtime\"}},{{\"type\":\"library\",\"name\":\"zlib\",\"version\":\"runtime\"}},{{\"type\":\"library\",\"name\":\"translate-c\",\"version\":\"2.0.2\",\"scope\":\"excluded\",\"description\":\"build-time C header translation\"}}]}}",
         .{
             std.json.fmt(app.cfg.title, .{}),
             std.json.fmt(app.cfg.version, .{}),
@@ -977,7 +974,7 @@ fn runDevMode(allocator: std.mem.Allocator, args: *std.process.Args.Iterator) !v
         proc.deinit(allocator);
         // `zig build run -- dev` runs a binary from .zig-cache; after a rebuild
         // the fresh one is installed under zig-out/bin.
-        const installed = try std.fmt.allocPrint(allocator, "zig-out/bin/{s}", .{std.fs.path.basename(exe_path)});
+        const installed = try allocator.print("zig-out/bin/{s}", .{std.fs.path.basename(exe_path)});
         defer allocator.free(installed);
         const next_exe = if (cfg.rebuild and zio.pathExists(installed)) installed else exe_path;
         proc = try spawnServeProcess(allocator, next_exe, cfg.serve_args);
@@ -1118,7 +1115,7 @@ fn hashStat(hasher: *std.hash.Wyhash, stat: std.Io.File.Stat) void {
     // Hash the value, not the struct bytes: Io.Timestamp holds an i96 whose
     // padding bytes are undefined and would make the fingerprint random.
     const mtime: i128 = stat.mtime.toNanoseconds();
-    const kind_tag: u16 = @intFromEnum(stat.kind);
+    const kind_tag: u16 = @backingInt(stat.kind);
 
     hasher.update(std.mem.asBytes(&size));
     hasher.update(std.mem.asBytes(&mtime));
@@ -1446,16 +1443,16 @@ test "emit cloud scaffold writes provider files" {
     defer app.deinit();
 
     const unique_id = zio.nanoTimestamp();
-    const emit_dir = try std.fmt.allocPrint(std.testing.allocator, "zig-cache/test-cloud-{d}", .{unique_id});
+    const emit_dir = try std.testing.allocator.print("zig-cache/test-cloud-{d}", .{unique_id});
     defer std.testing.allocator.free(emit_dir);
     std.Io.Dir.cwd().deleteTree(zio.get(), emit_dir) catch {};
     defer std.Io.Dir.cwd().deleteTree(zio.get(), emit_dir) catch {};
 
     try emitCloudScaffold(std.testing.allocator, &app, .flyio, emit_dir);
 
-    const dockerfile_path = try std.fmt.allocPrint(std.testing.allocator, "{s}/Dockerfile", .{emit_dir});
+    const dockerfile_path = try std.testing.allocator.print("{s}/Dockerfile", .{emit_dir});
     defer std.testing.allocator.free(dockerfile_path);
-    const fly_toml_path = try std.fmt.allocPrint(std.testing.allocator, "{s}/fly.toml", .{emit_dir});
+    const fly_toml_path = try std.testing.allocator.print("{s}/fly.toml", .{emit_dir});
     defer std.testing.allocator.free(fly_toml_path);
 
     const dockerfile = try zio.readFileAlloc(std.testing.allocator, dockerfile_path, 16 * 1024);
@@ -1466,7 +1463,7 @@ test "emit cloud scaffold writes provider files" {
     defer std.testing.allocator.free(fly_toml);
     try std.testing.expect(std.mem.indexOf(u8, fly_toml, "app = \"zigmund\"") != null);
 
-    const generic_dir = try std.fmt.allocPrint(std.testing.allocator, "zig-cache/test-cloud-generic-{d}", .{unique_id});
+    const generic_dir = try std.testing.allocator.print("zig-cache/test-cloud-generic-{d}", .{unique_id});
     defer std.testing.allocator.free(generic_dir);
     std.Io.Dir.cwd().deleteTree(zio.get(), generic_dir) catch {};
     defer std.Io.Dir.cwd().deleteTree(zio.get(), generic_dir) catch {};
@@ -1487,6 +1484,7 @@ test "sbom renderer outputs cyclonedx metadata and component licenses" {
     try std.testing.expect(std.mem.indexOf(u8, sbom, "\"licenses\":[{\"license\":{\"id\":\"MIT\"}}]") != null);
     try std.testing.expect(std.mem.indexOf(u8, sbom, "\"name\":\"zig\"") != null);
     try std.testing.expect(std.mem.indexOf(u8, sbom, "\"name\":\"openssl\"") != null);
+    try std.testing.expect(std.mem.indexOf(u8, sbom, "\"name\":\"zlib\"") != null);
 }
 
 test "openapi snapshot assertion passes when docs match" {

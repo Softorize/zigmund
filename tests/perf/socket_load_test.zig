@@ -57,7 +57,7 @@ test "socket load: 64 concurrent keep-alive connections" {
     failures.store(0, .monotonic);
     completed.store(0, .monotonic);
     const port = try tnet.reservePort();
-    // A production allocator: std.testing.allocator (DebugAllocator) serializes
+    // A production allocator: std.testing.allocator (SafeAllocator) serializes
     // every allocation behind one lock with stack-trace capture, which starves
     // the acceptor under 64 busy connections and measures the test harness
     // instead of the server.

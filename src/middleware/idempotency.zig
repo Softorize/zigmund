@@ -196,7 +196,7 @@ fn responseHookWithContext(req: *Request, response: *Response, allocator: std.me
 
     const retryable_status = switch (response.status) {
         .request_timeout, .conflict, .too_many_requests => true,
-        else => @intFromEnum(response.status) >= 500,
+        else => @backingInt(response.status) >= 500,
     };
     // Only results the route handler produced are stored: rejections by
     // later middleware (auth, rate limit, CSRF) must not be replayed.

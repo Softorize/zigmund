@@ -62,7 +62,7 @@ try app.serve(.{
 
 ### Concurrency Model
 
-Zigmund runs on Zig 0.16 `std.Io`. Each accepted connection becomes its own concurrent task, so a slow or idle keep-alive client only occupies its own task and never blocks other connections. Pass the `Io` your `main(init: std.process.Init)` receives (via `zigmund.cli.run(init, &app)` or `zigmund.runtime.io.set(init.io)`); otherwise Zigmund creates a `std.Io.Threaded` instance.
+Zigmund runs on Zig 0.17 `std.Io`. Each accepted connection becomes its own concurrent task, so a slow or idle keep-alive client only occupies its own task and never blocks other connections. Pass the `Io` your `main(init: std.process.Init)` receives (via `zigmund.cli.run(init, &app)` or `zigmund.runtime.io.set(init.io)`); otherwise Zigmund creates a `std.Io.Threaded` instance.
 
 `worker_count` sets how many acceptor tasks share the listening socket (one is enough for most deployments). Bound total concurrency with `max_connections`:
 

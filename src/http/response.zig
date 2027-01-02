@@ -91,7 +91,7 @@ pub const Response = struct {
     }
 
     pub fn json(allocator: std.mem.Allocator, value: anytype) !Response {
-        const payload = try std.fmt.allocPrint(allocator, "{f}", .{std.json.fmt(value, .{})});
+        const payload = try allocator.print("{f}", .{std.json.fmt(value, .{})});
         return .{
             .status = .ok,
             .body = payload,

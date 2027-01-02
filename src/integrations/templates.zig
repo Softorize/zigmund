@@ -161,13 +161,12 @@ fn isSafeTemplatePath(path: []const u8) bool {
 fn templateValueToOwnedString(allocator: std.mem.Allocator, value: TemplateValue) ![]u8 {
     return switch (value) {
         .string, .raw => |v| allocator.dupe(u8, v),
-        .integer => |v| std.fmt.allocPrint(allocator, "{d}", .{v}),
-        .unsigned => |v| std.fmt.allocPrint(allocator, "{d}", .{v}),
-        .float => |v| std.fmt.allocPrint(allocator, "{d}", .{v}),
+        .integer => |v| allocator.print("{d}", .{v}),
+        .unsigned => |v| allocator.print("{d}", .{v}),
+        .float => |v| allocator.print("{d}", .{v}),
         .boolean => |v| allocator.dupe(u8, if (v) "true" else "false"),
     };
 }
-
 
 test "template rendering replaces placeholders" {
     var tmp = std.testing.tmpDir(.{});

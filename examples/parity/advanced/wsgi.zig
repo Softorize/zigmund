@@ -7,7 +7,6 @@ const source_page = "advanced/wsgi/";
 /// zigmund.App is configured directly with AppConfig and runs via
 /// app.serve(). This example shows how the Zig equivalent works:
 /// create the app, register routes, and start listening.
-
 fn serverInfo(_: *zigmund.Request, allocator: std.mem.Allocator) !zigmund.Response {
     return zigmund.Response.json(allocator, .{
         .page = source_page,
@@ -31,7 +30,6 @@ fn serverInfo(_: *zigmund.Request, allocator: std.mem.Allocator) !zigmund.Respon
 ///
 ///   // Start the native server
 ///   try app.listen(.{ .port = 8000 });
-
 pub fn buildExample(app: *zigmund.App) !void {
     try app.get("/advanced/wsgi", serverInfo, .{
         .summary = "Native Zig server — no WSGI/ASGI needed",

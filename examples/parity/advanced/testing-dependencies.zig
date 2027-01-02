@@ -6,7 +6,6 @@ const source_page = "advanced/testing-dependencies/";
 /// Demonstrates dependency override for testing. A production dependency
 /// provides a real value; in tests, overrideDependency replaces it with
 /// a mock that returns a fixed test value.
-
 fn productionDbProvider(_: *zigmund.Request, allocator: std.mem.Allocator) ![]const u8 {
     _ = allocator;
     return "production-database-connection";
@@ -35,7 +34,6 @@ fn getDbInfo(
 ///   defer client.deinit();
 ///   var response = try client.get("/advanced/testing-dependencies");
 ///   // response now contains "mock-test-database" instead of production value
-
 pub fn buildExample(app: *zigmund.App) !void {
     try app.addDependency("db_connection", productionDbProvider);
 

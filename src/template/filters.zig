@@ -220,7 +220,7 @@ fn filterTruncate(val: Value, args: []const Value, allocator: std.mem.Allocator)
     };
     const max_len: usize = if (args.len > 0) @intCast(args[0].toInteger() orelse 255) else 255;
     if (s.len <= max_len) return val;
-    const result = try std.fmt.allocPrint(allocator, "{s}...", .{s[0..max_len]});
+    const result = try allocator.print("{s}...", .{s[0..max_len]});
     return sameSafety(val, result);
 }
 
@@ -479,8 +479,8 @@ fn valueToJson(allocator: std.mem.Allocator, val: Value) ![]u8 {
             try appendJsonString(&buf, allocator, s);
             break :blk buf.toOwnedSlice(allocator);
         },
-        .integer => |i| std.fmt.allocPrint(allocator, "{d}", .{i}),
-        .float => |f| std.fmt.allocPrint(allocator, "{d}", .{f}),
+        .integer => |i| allocator.print("{d}", .{i}),
+        .float => |f| allocator.print("{d}", .{f}),
         .boolean => |b| allocator.dupe(u8, if (b) "true" else "false"),
         .none => allocator.dupe(u8, "null"),
         .list => |l| {

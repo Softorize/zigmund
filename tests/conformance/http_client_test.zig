@@ -52,7 +52,7 @@ test "http client propagates trace context, retries 503 and enforces timeouts" {
     var probe = try tnet.connectWithRetry(try tnet.address("127.0.0.1", port));
     probe.close();
 
-    const base = try std.fmt.allocPrint(std.testing.allocator, "http://127.0.0.1:{d}", .{port});
+    const base = try std.testing.allocator.print("http://127.0.0.1:{d}", .{port});
     defer std.testing.allocator.free(base);
     var client = zigmund.HttpClient.init(std.heap.smp_allocator, .{ .base_url = base, .timeout_ms = 300, .retry_backoff_ms = 10 });
     defer client.deinit();
@@ -114,7 +114,7 @@ test "http client does not forward credentials across origins on redirect" {
 
     var client = zigmund.HttpClient.init(std.heap.smp_allocator, .{ .timeout_ms = 2_000 });
     defer client.deinit();
-    const url = try std.fmt.allocPrint(std.testing.allocator, "http://127.0.0.1:{d}/redirect", .{port});
+    const url = try std.testing.allocator.print("http://127.0.0.1:{d}/redirect", .{port});
     defer std.testing.allocator.free(url);
     var res = client.send(null, .GET, url, .{ .headers = &.{.{ .name = "authorization", .value = "Bearer secret-token" }} }) catch |err| switch (err) {
         // localhost may not resolve in some sandboxes.

@@ -42,8 +42,8 @@ pub const Value = union(enum) {
     }
 
     pub fn eql(self: Value, other: Value) bool {
-        const self_tag: u4 = @intFromEnum(self);
-        const other_tag: u4 = @intFromEnum(other);
+        const self_tag: u4 = @backingInt(self);
+        const other_tag: u4 = @backingInt(other);
         if (self_tag != other_tag) {
             // Allow int/float cross-comparison
             if ((self == .integer or self == .float) and (other == .integer or other == .float)) {
@@ -84,7 +84,7 @@ pub const Value = union(enum) {
         return switch (self) {
             .string => |s| try allocator.dupe(u8, s),
             .safe_string => |s| try allocator.dupe(u8, s),
-            .integer => |i| try std.fmt.allocPrint(allocator, "{d}", .{i}),
+            .integer => |i| try allocator.print("{d}", .{i}),
             .float => |f| try formatFloat(allocator, f),
             .boolean => |b| try allocator.dupe(u8, if (b) "True" else "False"),
             .none => try allocator.dupe(u8, ""),
@@ -145,9 +145,9 @@ pub const Value = union(enum) {
 fn formatFloat(allocator: std.mem.Allocator, f: f64) ![]u8 {
     // Check if it's a whole number
     if (f == @trunc(f) and !std.math.isInf(f) and !std.math.isNan(f)) {
-        return std.fmt.allocPrint(allocator, "{d}.0", .{@as(i64, @intFromFloat(f))});
+        return allocator.print("{d}.0", .{@as(i64, @intFromFloat(f))});
     }
-    return std.fmt.allocPrint(allocator, "{d}", .{f});
+    return allocator.print("{d}", .{f});
 }
 
 fn formatList(allocator: std.mem.Allocator, items: []const Value) std.mem.Allocator.Error![]u8 {

@@ -56,9 +56,6 @@ fn serveThread(ctx: *ServeThreadCtx) void {
     };
 }
 
-
-
-
 fn statusCodeFromResponse(response: []const u8) ?u16 {
     const line_end = std.mem.indexOf(u8, response, "\r\n") orelse return null;
     const line = response[0..line_end];
@@ -109,8 +106,7 @@ test "server enforces max_body_bytes with 413 response" {
     defer stream.close();
 
     const body = "abcdefghijklmnopqrstuvwxyz";
-    const request = try std.fmt.allocPrint(
-        std.testing.allocator,
+    const request = try std.testing.allocator.print(
         "POST /upload HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Length: {d}\r\n\r\n{s}",
         .{ body.len, body },
     );
@@ -216,8 +212,7 @@ test "server enforces max_header_bytes with 431 response" {
     defer stream.close();
 
     const large_header = "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx";
-    const request = try std.fmt.allocPrint(
-        std.testing.allocator,
+    const request = try std.testing.allocator.print(
         "GET / HTTP/1.1\r\nHost: 127.0.0.1\r\nX-Large: {s}\r\n\r\n",
         .{large_header},
     );
@@ -337,8 +332,7 @@ test "route guardrails can override global header body and query limits" {
         var stream = try tnet.connectWithRetry(address);
         defer stream.close();
 
-        const request = try std.fmt.allocPrint(
-            std.testing.allocator,
+        const request = try std.testing.allocator.print(
             "POST /strict?{s} HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Length: 0\r\n\r\n",
             .{long_query},
         );
@@ -357,8 +351,7 @@ test "route guardrails can override global header body and query limits" {
         var stream = try tnet.connectWithRetry(address);
         defer stream.close();
 
-        const request = try std.fmt.allocPrint(
-            std.testing.allocator,
+        const request = try std.testing.allocator.print(
             "POST /relaxed?{s} HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Length: 0\r\n\r\n",
             .{long_query},
         );
@@ -377,8 +370,7 @@ test "route guardrails can override global header body and query limits" {
         var stream = try tnet.connectWithRetry(address);
         defer stream.close();
 
-        const request = try std.fmt.allocPrint(
-            std.testing.allocator,
+        const request = try std.testing.allocator.print(
             "POST /strict-header HTTP/1.1\r\nHost: 127.0.0.1\r\nX-Route-Test: {s}\r\nContent-Length: 0\r\n\r\n",
             .{long_header_value},
         );
@@ -397,8 +389,7 @@ test "route guardrails can override global header body and query limits" {
         var stream = try tnet.connectWithRetry(address);
         defer stream.close();
 
-        const request = try std.fmt.allocPrint(
-            std.testing.allocator,
+        const request = try std.testing.allocator.print(
             "POST /relaxed-header HTTP/1.1\r\nHost: 127.0.0.1\r\nX-Route-Test: {s}\r\nContent-Length: 0\r\n\r\n",
             .{long_header_value},
         );
@@ -417,8 +408,7 @@ test "route guardrails can override global header body and query limits" {
         var stream = try tnet.connectWithRetry(address);
         defer stream.close();
 
-        const request = try std.fmt.allocPrint(
-            std.testing.allocator,
+        const request = try std.testing.allocator.print(
             "POST /strict HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Length: {d}\r\n\r\n{s}",
             .{ medium_body.len, medium_body },
         );
@@ -437,8 +427,7 @@ test "route guardrails can override global header body and query limits" {
         var stream = try tnet.connectWithRetry(address);
         defer stream.close();
 
-        const request = try std.fmt.allocPrint(
-            std.testing.allocator,
+        const request = try std.testing.allocator.print(
             "POST /relaxed HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Length: {d}\r\n\r\n{s}",
             .{ medium_body.len, medium_body },
         );

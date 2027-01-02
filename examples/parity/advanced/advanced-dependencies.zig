@@ -11,7 +11,7 @@ fn commonPagination(
 ) ![]const u8 {
     const s = skip.value orelse 0;
     const l = limit.value orelse 10;
-    return std.fmt.allocPrint(allocator, "skip={d}&limit={d}", .{ s, l });
+    return allocator.print("skip={d}&limit={d}", .{ s, l });
 }
 
 // --- Second dependency: depends on the first (nested pattern) ---

@@ -1288,7 +1288,7 @@ pub const App = struct {
 
         if (route_options.status_code) |status_code| {
             var buf: [8]u8 = undefined;
-            const rendered = std.fmt.bufPrint(&buf, "{d}", .{@intFromEnum(status_code)}) catch return;
+            const rendered = std.fmt.bufPrint(&buf, "{d}", .{@backingInt(status_code)}) catch return;
             req.setDependencyValue("zigmund.route.status_code", rendered) catch |err| {
                 std.log.warn("failed to set route status dependency: {s}", .{@errorName(err)});
             };
@@ -1447,9 +1447,7 @@ pub const App = struct {
             @compileError("addExceptionHandler err_tag must be an error set type (e.g. error{MyError})");
         }
 
-        const set_info = @typeInfo(ErrSet).error_set;
-        if (set_info == null) return null;
-        const members = set_info.?;
+        const members = @typeInfo(ErrSet).error_set.error_names orelse return null;
 
         const names = try self.allocator.alloc([]const u8, members.len);
         errdefer self.allocator.free(names);
@@ -1459,7 +1457,7 @@ pub const App = struct {
         }
 
         for (members) |member| {
-            names[initialized] = try self.allocator.dupe(u8, member.name);
+            names[initialized] = try self.allocator.dupe(u8, member);
             initialized += 1;
         }
 
@@ -1495,19 +1493,19 @@ pub const App = struct {
     fn isDirectExceptionHandlerType(comptime T: type) bool {
         if (@typeInfo(T) != .@"fn") return false;
         const info = @typeInfo(T).@"fn";
-        if (info.params.len != 3) return false;
-        if (info.params[0].type != *Request) return false;
-        if (info.params[1].type != anyerror) return false;
-        if (info.params[2].type != std.mem.Allocator) return false;
+        if (info.param_types.len != 3) return false;
+        if (info.param_types[0] != *Request) return false;
+        if (info.param_types[1] != anyerror) return false;
+        if (info.param_types[2] != std.mem.Allocator) return false;
         return isResponseOrErrorResponse(info.return_type orelse return false);
     }
 
     fn isRequestOnlyExceptionHandlerType(comptime T: type) bool {
         if (@typeInfo(T) != .@"fn") return false;
         const info = @typeInfo(T).@"fn";
-        if (info.params.len != 2) return false;
-        if (info.params[0].type != *Request) return false;
-        if (info.params[1].type != std.mem.Allocator) return false;
+        if (info.param_types.len != 2) return false;
+        if (info.param_types[0] != *Request) return false;
+        if (info.param_types[1] != std.mem.Allocator) return false;
         return isResponseOrErrorResponse(info.return_type orelse return false);
     }
 
@@ -1679,9 +1677,9 @@ pub const App = struct {
     fn isRequestCustomizerType(comptime T: type) bool {
         if (@typeInfo(T) != .@"fn") return false;
         const info = @typeInfo(T).@"fn";
-        if (info.params.len != 2) return false;
-        if (info.params[0].type != *Request) return false;
-        if (info.params[1].type != std.mem.Allocator) return false;
+        if (info.param_types.len != 2) return false;
+        if (info.param_types[0] != *Request) return false;
+        if (info.param_types[1] != std.mem.Allocator) return false;
         if (info.return_type == null) return false;
 
         const ret = info.return_type.?;
@@ -2144,8 +2142,7 @@ pub const App = struct {
     }
 
     fn emitStartupConfigAudit(self: *App, cfg: runtime.ServerConfig) void {
-        const detail = std.fmt.allocPrint(
-            self.allocator,
+        const detail = self.allocator.print(
             "{{\"host\":{f},\"port\":{d},\"workers\":{d},\"recv_buffer_size\":{d},\"send_buffer_size\":{d},\"reuse_address\":{},\"max_header_bytes\":{d},\"max_query_bytes\":{d},\"max_body_bytes\":{d},\"max_connections\":{d},\"overload_retry_after_seconds\":{d},\"accept_poll_interval_ms\":{d},\"header_timeout_ms\":{d},\"body_timeout_ms\":{d},\"write_timeout_ms\":{d},\"idle_timeout_ms\":{d},\"shutdown_grace_period_ms\":{d},\"trusted_proxy_headers\":{},\"trusted_proxy_forwarded_header\":{},\"trusted_proxy_x_forwarded_headers\":{},\"trusted_proxy_cidrs\":{d},\"tls_enabled\":{}}}",
             .{
                 std.json.fmt(cfg.host, .{}),
@@ -2254,7 +2251,7 @@ pub const App = struct {
             try validate(&shaped, self.allocator);
         }
 
-        const payload = try std.fmt.allocPrint(self.allocator, "{f}", .{std.json.fmt(shaped, .{})});
+        const payload = try self.allocator.print("{f}", .{std.json.fmt(shaped, .{})});
         if (response.owned_body) |body| self.allocator.free(body);
         response.body = payload;
         response.owned_body = payload;
@@ -2505,9 +2502,9 @@ pub const App = struct {
     fn isSinkType(comptime EventType: type, comptime T: type) bool {
         if (@typeInfo(T) != .@"fn") return false;
         const info = @typeInfo(T).@"fn";
-        if (info.params.len != 2) return false;
-        if (info.params[0].type != EventType) return false;
-        if (info.params[1].type != std.mem.Allocator) return false;
+        if (info.param_types.len != 2) return false;
+        if (info.param_types[0] != EventType) return false;
+        if (info.param_types[1] != std.mem.Allocator) return false;
         return isVoidOrErrorVoid(info.return_type orelse return false);
     }
 
@@ -2559,9 +2556,9 @@ pub const App = struct {
     fn isAuthFailureHandlerType(comptime T: type) bool {
         if (@typeInfo(T) != .@"fn") return false;
         const info = @typeInfo(T).@"fn";
-        if (info.params.len != 2) return false;
-        if (info.params[0].type != *const Request) return false;
-        if (info.params[1].type != std.mem.Allocator) return false;
+        if (info.param_types.len != 2) return false;
+        if (info.param_types[0] != *const Request) return false;
+        if (info.param_types[1] != std.mem.Allocator) return false;
 
         const return_type = info.return_type orelse return false;
         if (@typeInfo(return_type) != .error_union) return false;
@@ -2743,7 +2740,7 @@ pub const App = struct {
         const alternate_internal = if (std.mem.endsWith(u8, req.path, "/"))
             req.path[0 .. req.path.len - 1]
         else
-            try std.fmt.allocPrint(self.allocator, "{s}/", .{req.path});
+            try self.allocator.print("{s}/", .{req.path});
         defer if (!std.mem.endsWith(u8, req.path, "/")) self.allocator.free(alternate_internal);
 
         if (!try self.hasDispatchTarget(req.method, alternate_internal)) return null;
@@ -2751,7 +2748,7 @@ pub const App = struct {
         const alternate_public = if (std.mem.endsWith(u8, original_public_path, "/"))
             original_public_path[0 .. original_public_path.len - 1]
         else
-            try std.fmt.allocPrint(self.allocator, "{s}/", .{original_public_path});
+            try self.allocator.print("{s}/", .{original_public_path});
         defer if (!std.mem.endsWith(u8, original_public_path, "/")) self.allocator.free(alternate_public);
 
         // Never emit a scheme-relative Location ("//evil.com"): browsers treat
@@ -2763,7 +2760,7 @@ pub const App = struct {
         const location = if (req.query.len == 0)
             public_path
         else
-            try std.fmt.allocPrint(self.allocator, "{s}?{s}", .{ public_path, req.query });
+            try self.allocator.print("{s}?{s}", .{ public_path, req.query });
         defer if (req.query.len != 0) self.allocator.free(location);
 
         return try Response.redirect(self.allocator, location, .temporary_redirect);
@@ -2834,19 +2831,19 @@ pub const App = struct {
     fn isRequestMiddlewareType(comptime T: type) bool {
         if (@typeInfo(T) != .@"fn") return false;
         const info = @typeInfo(T).@"fn";
-        if (info.params.len != 2) return false;
-        if (info.params[0].type != *Request) return false;
-        if (info.params[1].type != std.mem.Allocator) return false;
+        if (info.param_types.len != 2) return false;
+        if (info.param_types[0] != *Request) return false;
+        if (info.param_types[1] != std.mem.Allocator) return false;
         return isVoidOrErrorVoid(info.return_type orelse return false);
     }
 
     fn isResponseMiddlewareType(comptime T: type) bool {
         if (@typeInfo(T) != .@"fn") return false;
         const info = @typeInfo(T).@"fn";
-        if (info.params.len != 3) return false;
-        if (info.params[0].type != *Request) return false;
-        if (info.params[1].type != *Response) return false;
-        if (info.params[2].type != std.mem.Allocator) return false;
+        if (info.param_types.len != 3) return false;
+        if (info.param_types[0] != *Request) return false;
+        if (info.param_types[1] != *Response) return false;
+        if (info.param_types[2] != std.mem.Allocator) return false;
         return isVoidOrErrorVoid(info.return_type orelse return false);
     }
 

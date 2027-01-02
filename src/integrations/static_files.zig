@@ -85,7 +85,7 @@ pub fn mountStaticFiles(
         return;
     }
 
-    const wildcard_route = try std.fmt.allocPrint(app.allocator, "{s}/{{file_path:path}}", .{normalized_prefix});
+    const wildcard_route = try app.allocator.print("{s}/{{file_path:path}}", .{normalized_prefix});
     defer app.allocator.free(wildcard_route);
     if (options.include_in_schema) {
         try app.get(wildcard_route, staticFilesHandler, .{
@@ -355,7 +355,7 @@ fn isSafeRelativePath(rel_path: []const u8, allow_hidden: bool) bool {
 fn buildEtag(allocator: std.mem.Allocator, stat: std.Io.File.Stat) ![]u8 {
     const mtime_ns = stat.mtime.toNanoseconds();
     const mtime_u64: u64 = if (mtime_ns <= 0) 0 else @as(u64, @truncate(@as(u96, @intCast(mtime_ns))));
-    return std.fmt.allocPrint(allocator, "\"{x}-{x}\"", .{ stat.size, mtime_u64 });
+    return allocator.print("\"{x}-{x}\"", .{ stat.size, mtime_u64 });
 }
 
 fn buildLastModified(allocator: std.mem.Allocator, stat: std.Io.File.Stat) ![]u8 {
@@ -372,11 +372,10 @@ fn buildLastModified(allocator: std.mem.Allocator, stat: std.Io.File.Stat) ![]u8
     const month_names = [_][]const u8{ "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec" };
 
     const weekday_index: usize = @intCast((epoch_day.day + 4) % 7);
-    const month_index: usize = @intFromEnum(month_day.month) - 1;
+    const month_index: usize = @backingInt(month_day.month) - 1;
     const day_of_month: u8 = month_day.day_index + 1;
 
-    return std.fmt.allocPrint(
-        allocator,
+    return allocator.print(
         "{s}, {d:0>2} {s} {d:0>4} {d:0>2}:{d:0>2}:{d:0>2} GMT",
         .{
             weekday_names[weekday_index],

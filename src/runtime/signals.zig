@@ -14,7 +14,7 @@ var targets: [max_targets]std.atomic.Value(?*std.atomic.Value(bool)) = @splat(.i
 var signal_count: std.atomic.Value(u32) = .init(0);
 var installed: std.atomic.Value(bool) = .init(false);
 
-pub const supported = posix.Sigaction != void and builtin.os.tag != .windows;
+pub const supported = posix.Sigaction != void and builtin.target.os.tag != .windows;
 
 fn handler(_: posix.SIG) callconv(.c) void {
     const previous = signal_count.fetchAdd(1, .acq_rel);

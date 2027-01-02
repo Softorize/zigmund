@@ -105,7 +105,7 @@ pub fn readyResponseWithTimeout(allocator: std.mem.Allocator, checks: []const He
     for (checks, outcomes) |entry, outcome| {
         outcome catch |err| {
             all_ok = false;
-            const msg = try std.fmt.allocPrint(allocator, "failed: {s}", .{@errorName(err)});
+            const msg = try allocator.print("failed: {s}", .{@errorName(err)});
             try results.append(allocator, .{ .name = entry.name, .ok = false, .err_msg = msg });
             continue;
         };

@@ -6,7 +6,7 @@ Thank you for your interest in contributing to Zigmund. This guide covers how to
 
 ## Prerequisites
 
-- **Zig 0.16.0** -- Zigmund targets Zig 0.16.0. Install it from [ziglang.org/download](https://ziglang.org/download/) or use a version manager such as [zigup](https://github.com/marler32/zigup).
+- **Zig 0.17.0** -- Zigmund targets Zig 0.17.0. Install it from [ziglang.org/download](https://ziglang.org/download/) or use a version manager such as [zigup](https://github.com/marler32/zigup).
 - **Git** -- for version control and cloning the repository.
 
 ---

@@ -1,4 +1,5 @@
 const std = @import("std");
+const reflect = @import("reflect.zig");
 const zio = @import("../runtime/io.zig");
 const types = @import("types.zig");
 const response_runtime = @import("response_runtime.zig");
@@ -9,9 +10,7 @@ const BackgroundTasks = @import("background.zig").BackgroundTasks;
 const Request = @import("../http/request.zig").Request;
 const Response = @import("../http/response.zig").Response;
 const websocket = @import("../runtime/websocket.zig");
-const c = @cImport({
-    @cInclude("regex.h");
-});
+const c = @import("c");
 
 pub const HttpHandler = *const fn (*Request, std.mem.Allocator) anyerror!Response;
 
@@ -159,8 +158,8 @@ pub fn deriveRequestBodyTypeName(comptime handler: anytype) ?[]const u8 {
 
 fn findBodyTypeName(comptime HandlerType: type) ?[]const u8 {
     const fn_info = @typeInfo(HandlerType).@"fn";
-    inline for (fn_info.params) |param| {
-        if (param.type) |ParamType| {
+    inline for (fn_info.param_types) |param_type| {
+        if (param_type) |ParamType| {
             if (isContainerType(ParamType) and
                 @hasDecl(ParamType, "Location") and
                 @hasDecl(ParamType, "ValueType") and
@@ -196,8 +195,8 @@ fn invokeInjected(comptime handler: anytype, req: *Request, allocator: std.mem.A
     defer context.deinit();
 
     var args: ArgsTuple = undefined;
-    inline for (fn_info.params, 0..) |param, idx| {
-        const ParamType = param.type orelse @compileError("Handler parameters must have concrete types");
+    inline for (fn_info.param_types, 0..) |param_type, idx| {
+        const ParamType = param_type orelse @compileError("Handler parameters must have concrete types");
         @field(args, std.fmt.comptimePrint("{d}", .{idx})) = try resolveArg(ParamType, req, allocator, &context);
     }
 
@@ -223,8 +222,8 @@ fn invokeWebSocketInjected(
     defer context.deinit();
 
     var args: ArgsTuple = undefined;
-    inline for (fn_info.params, 0..) |param, idx| {
-        const ParamType = param.type orelse @compileError("Websocket handler parameters must have concrete types");
+    inline for (fn_info.param_types, 0..) |param_type, idx| {
+        const ParamType = param_type orelse @compileError("Websocket handler parameters must have concrete types");
         @field(args, std.fmt.comptimePrint("{d}", .{idx})) = try resolveArg(ParamType, req, allocator, &context);
     }
 
@@ -643,12 +642,12 @@ fn modelValidatorCallKind(comptime FnType: type, comptime ValueType: type) ?Mode
     const ReturnType = info.return_type orelse return null;
     if (!isErrorUnionVoid(ReturnType)) return null;
 
-    if (info.params.len == 1 and info.params[0].type == ValueType) {
+    if (info.param_types.len == 1 and info.param_types[0] == ValueType) {
         return .value_only;
     }
-    if (info.params.len == 2 and
-        info.params[0].type == ValueType and
-        info.params[1].type == *Request)
+    if (info.param_types.len == 2 and
+        info.param_types[0] == ValueType and
+        info.param_types[1] == *Request)
     {
         return .value_with_request;
     }
@@ -685,7 +684,7 @@ fn validateModelConstraints(
     // Check zigmund_field_constraints on this type.
     if (@hasDecl(T, "zigmund_field_constraints")) {
         const constraints = T.zigmund_field_constraints;
-        inline for (std.meta.fields(@TypeOf(constraints))) |cfield| {
+        inline for (reflect.fields(@TypeOf(constraints))) |cfield| {
             const field_constraint = @field(constraints, cfield.name);
             const field_value = @field(value, cfield.name);
             const field_path = field_prefix ++ "." ++ cfield.name;
@@ -803,7 +802,7 @@ fn validateModelConstraints(
     }
 
     // Recurse into nested struct fields.
-    inline for (std.meta.fields(T)) |field| {
+    inline for (reflect.fields(T)) |field| {
         const FieldBase = stripOptionalType(field.type);
         if (@typeInfo(FieldBase) == .@"struct") {
             const nested_path = field_prefix ++ "." ++ field.name;
@@ -835,7 +834,7 @@ fn constraintStringValue(comptime T: type, value: T) ?[]const u8 {
 
 /// Checks whether a constraint struct type has a given field name.
 fn hasConstraintField(comptime T: type, comptime name: []const u8) bool {
-    inline for (std.meta.fields(T)) |f| {
+    inline for (reflect.fields(T)) |f| {
         if (std.mem.eql(u8, f.name, name)) return true;
     }
     return false;
@@ -930,7 +929,7 @@ fn compiledRegex(pattern: []const u8) ?*c.regex_t {
     if (regex_cache.count() >= regex_cache_max) return null;
 
     const gpa = std.heap.c_allocator;
-    const pattern_z = gpa.dupeZ(u8, pattern) catch return null;
+    const pattern_z = gpa.dupeSentinel(u8, pattern, 0) catch return null;
     const slot = gpa.create(RegexSlot) catch {
         gpa.free(pattern_z);
         return null;
@@ -955,7 +954,7 @@ fn patternMatchesPosix(value: []const u8, pattern: []const u8) ?bool {
 
     const regex = compiledRegex(pattern) orelse return null;
 
-    const value_z = std.heap.c_allocator.dupeZ(u8, value) catch return null;
+    const value_z = std.heap.c_allocator.dupeSentinel(u8, value, 0) catch return null;
     defer std.heap.c_allocator.free(value_z);
 
     const exec_rc = c.regexec(regex, value_z.ptr, 0, null, 0);
@@ -1177,8 +1176,8 @@ fn callProvider(
     const ArgsTuple = std.meta.ArgsTuple(ProviderType);
 
     var args: ArgsTuple = undefined;
-    inline for (fn_info.params, 0..) |param, idx| {
-        const ParamType = param.type orelse @compileError("Provider parameters must have concrete types");
+    inline for (fn_info.param_types, 0..) |param_type, idx| {
+        const ParamType = param_type orelse @compileError("Provider parameters must have concrete types");
         @field(args, std.fmt.comptimePrint("{d}", .{idx})) = try resolveArg(ParamType, req, allocator, context);
     }
 
@@ -1277,8 +1276,8 @@ fn countProviderMarkers(comptime HandlerType: type) usize {
     const fn_info = @typeInfo(HandlerType).@"fn";
 
     var count: usize = 0;
-    inline for (fn_info.params) |param| {
-        const ParamType = param.type orelse continue;
+    inline for (fn_info.param_types) |param_type| {
+        const ParamType = param_type orelse continue;
         if (isProviderMarkerType(ParamType)) count += 1;
     }
     return count;
@@ -1289,8 +1288,8 @@ fn buildProviderSpecs(comptime HandlerType: type) [countProviderMarkers(HandlerT
     var specs: [countProviderMarkers(HandlerType)]types.DependencySpec = undefined;
     var spec_idx: usize = 0;
 
-    inline for (fn_info.params, 0..) |param, param_idx| {
-        const ParamType = param.type orelse continue;
+    inline for (fn_info.param_types, 0..) |param_type, param_idx| {
+        const ParamType = param_type orelse continue;
         if (!isProviderMarkerType(ParamType)) continue;
         specs[spec_idx] = providerSpecForMarker(ParamType, param_idx);
         spec_idx += 1;
@@ -1371,8 +1370,8 @@ fn countParameterMarkers(comptime HandlerType: type) usize {
     const fn_info = @typeInfo(HandlerType).@"fn";
 
     var count: usize = 0;
-    inline for (fn_info.params) |param| {
-        const ParamType = param.type orelse continue;
+    inline for (fn_info.param_types) |param_type| {
+        const ParamType = param_type orelse continue;
         if (!isParamMarkerType(ParamType)) continue;
         if (isParameterLocation(ParamType.Location)) count += countParameterSpecsForMarker(ParamType);
     }
@@ -1384,8 +1383,8 @@ fn buildParameterSpecs(comptime HandlerType: type) [countParameterMarkers(Handle
     var specs: [countParameterMarkers(HandlerType)]types.InjectedParameter = undefined;
     var spec_idx: usize = 0;
 
-    inline for (fn_info.params) |param| {
-        const ParamType = param.type orelse continue;
+    inline for (fn_info.param_types) |param_type| {
+        const ParamType = param_type orelse continue;
         if (!isParamMarkerType(ParamType)) continue;
         if (!isParameterLocation(ParamType.Location)) continue;
 
@@ -1397,7 +1396,7 @@ fn buildParameterSpecs(comptime HandlerType: type) [countParameterMarkers(Handle
 fn countParameterSpecsForMarker(comptime Marker: type) usize {
     if (!isParameterModelMarker(Marker)) return 1;
     const Base = stripOptionalType(Marker.ValueType);
-    return @typeInfo(Base).@"struct".fields.len;
+    return reflect.fields(Base).len;
 }
 
 fn fillParameterSpecsForMarker(
@@ -1412,7 +1411,7 @@ fn fillParameterSpecsForMarker(
     }
 
     const Base = stripOptionalType(Marker.ValueType);
-    inline for (@typeInfo(Base).@"struct".fields) |field| {
+    inline for (reflect.fields(Base)) |field| {
         specs[spec_idx.*] = parameterSpecForModelField(Marker, field);
         spec_idx.* += 1;
     }
@@ -1466,7 +1465,7 @@ fn parameterSpecForMarker(comptime Marker: type) types.InjectedParameter {
 
 fn parameterSpecForModelField(
     comptime Marker: type,
-    comptime field: std.builtin.Type.StructField,
+    comptime field: reflect.Field,
 ) types.InjectedParameter {
     const location = Marker.Location;
     const Base = stripOptionalType(Marker.ValueType);
@@ -1554,7 +1553,7 @@ fn isFlatParameterModelType(comptime T: type) bool {
     if (@typeInfo(Base) != .@"struct") return false;
     if (Base == Request.UploadFile) return false;
 
-    inline for (@typeInfo(Base).@"struct".fields) |field| {
+    inline for (reflect.fields(Base)) |field| {
         const FieldBase = stripOptionalType(field.type);
         switch (@typeInfo(FieldBase)) {
             .bool, .int, .comptime_int, .float, .comptime_float, .@"enum" => {},
@@ -1585,8 +1584,8 @@ fn countRequestBodyMarkers(comptime HandlerType: type) usize {
     const fn_info = @typeInfo(HandlerType).@"fn";
 
     var count: usize = 0;
-    inline for (fn_info.params) |param| {
-        const ParamType = param.type orelse continue;
+    inline for (fn_info.param_types) |param_type| {
+        const ParamType = param_type orelse continue;
         if (!isParamMarkerType(ParamType)) continue;
         if (isRequestBodyLocation(ParamType.Location)) count += 1;
     }
@@ -1597,8 +1596,8 @@ fn handlerHasFileMarker(comptime HandlerType: type) bool {
     if (@typeInfo(HandlerType) != .@"fn") return false;
     const fn_info = @typeInfo(HandlerType).@"fn";
 
-    inline for (fn_info.params) |param| {
-        const ParamType = param.type orelse continue;
+    inline for (fn_info.param_types) |param_type| {
+        const ParamType = param_type orelse continue;
         if (!isParamMarkerType(ParamType)) continue;
         if (ParamType.Location == .file) return true;
     }
@@ -1612,8 +1611,8 @@ fn buildRequestBodySpecs(comptime HandlerType: type) [countRequestBodyMarkers(Ha
     var specs: [countRequestBodyMarkers(HandlerType)]types.InjectedRequestBody = undefined;
     var spec_idx: usize = 0;
 
-    inline for (fn_info.params) |param| {
-        const ParamType = param.type orelse continue;
+    inline for (fn_info.param_types) |param_type| {
+        const ParamType = param_type orelse continue;
         if (!isParamMarkerType(ParamType)) continue;
         if (!isRequestBodyLocation(ParamType.Location)) continue;
 
@@ -1690,7 +1689,7 @@ fn countBodyFields(comptime Marker: type) usize {
 
     const BaseType = stripOptionalType(ValueType);
     if (@typeInfo(BaseType) == .@"struct" and BaseType != Request.UploadFile) {
-        return @typeInfo(BaseType).@"struct".fields.len;
+        return reflect.fields(BaseType).len;
     }
     return 1;
 }
@@ -1743,7 +1742,7 @@ fn buildBodyFields(comptime Marker: type, comptime has_file: bool) [countBodyFie
     }
 
     if (@typeInfo(BaseType) == .@"struct" and BaseType != Request.UploadFile) {
-        const fields = @typeInfo(BaseType).@"struct".fields;
+        const fields = reflect.fields(BaseType);
         inline for (fields, 0..) |field, idx| {
             const schema = schemaForType(field.type);
             out[idx] = .{
@@ -1788,7 +1787,7 @@ fn effectiveEnumValues(comptime Marker: type) []const []const u8 {
     if (@typeInfo(Base) != .@"enum") return &.{};
     const Holder = struct {
         const names = blk: {
-            const fields = @typeInfo(Base).@"enum".fields;
+            const fields = reflect.enumFields(Base);
             var out: [fields.len][]const u8 = undefined;
             for (fields, 0..) |field, idx| out[idx] = field.name;
             break :blk out;
@@ -1846,7 +1845,7 @@ fn parseDiscriminatedUnion(comptime T: type, json_body: []const u8, allocator: s
     const discriminator_value = @field(extractor, Base.zigmund_discriminator);
 
     // Step 2 & 3: Match against union field names and parse
-    inline for (std.meta.fields(Base)) |field| {
+    inline for (reflect.fields(Base)) |field| {
         if (std.mem.eql(u8, discriminator_value, field.name)) {
             const payload = try std.json.parseFromSliceLeaky(
                 field.type,
@@ -1866,10 +1865,10 @@ fn parseDiscriminatedUnion(comptime T: type, json_body: []const u8, allocator: s
 /// each carrying the variant's tag name and its struct fields for schema emission.
 fn deriveDiscriminatorInfo(comptime T: type) struct {
     property: []const u8,
-    variants: [std.meta.fields(stripOptionalType(T)).len]types.InjectedRequestBody.DiscriminatorVariant,
+    variants: [reflect.fields(stripOptionalType(T)).len]types.InjectedRequestBody.DiscriminatorVariant,
 } {
     const Base = stripOptionalType(T);
-    const union_fields = std.meta.fields(Base);
+    const union_fields = reflect.fields(Base);
     var variants: [union_fields.len]types.InjectedRequestBody.DiscriminatorVariant = undefined;
 
     inline for (union_fields, 0..) |field, idx| {
@@ -1888,7 +1887,7 @@ fn deriveDiscriminatorInfo(comptime T: type) struct {
 /// Derive `InjectedBodyField` entries for a single union variant's payload struct.
 fn deriveVariantFields(comptime T: type) []const types.InjectedBodyField {
     if (@typeInfo(T) != .@"struct") return &.{};
-    const struct_fields = @typeInfo(T).@"struct".fields;
+    const struct_fields = reflect.fields(T);
     if (struct_fields.len == 0) return &.{};
 
     const Holder = struct {
