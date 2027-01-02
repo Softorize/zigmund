@@ -52,6 +52,7 @@ IncludeRouterOptions
 JinjaEngine
 JinjaValue
 JobQueue
+JwtBearer
 JwtValidationOptions
 Middleware
 NamedSecurityScheme
@@ -142,6 +143,7 @@ idempotencyMw
 integrations
 jobs
 jsonableEncode
+jwt
 loadConfig
 loadSettings
 loadSettingsFromEnvMap

@@ -573,7 +573,7 @@ fn decodeJwtSegment(
     return buffer[0..decoded_len];
 }
 
-fn validateJwtClaims(claims: std.json.Value, options: JwtValidationOptions) JwtValidationError!void {
+pub fn validateJwtClaims(claims: std.json.Value, options: JwtValidationOptions) JwtValidationError!void {
     const now = options.current_time_seconds orelse zio.timestamp();
     const skew = @max(options.clock_skew_seconds, 0);
 
