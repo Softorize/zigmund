@@ -24,6 +24,7 @@ DependencySpec
 Depends
 DependsCacheScope
 DependsOptions
+Deprecation
 DocsTheme
 Duration
 EtagOptions

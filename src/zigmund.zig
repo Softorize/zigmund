@@ -30,6 +30,7 @@ pub const IncludeRouterOptions = core.IncludeRouterOptions;
 pub const DependencySpec = core.DependencySpec;
 pub const DependencyCacheScope = core.DependencyCacheScope;
 pub const ResponseSpec = core.ResponseSpec;
+pub const Deprecation = core.Deprecation;
 pub const ResponseModelAlias = core.ResponseModelAlias;
 pub const ComputedFieldFn = core.ComputedFieldFn;
 pub const ComputedFieldEntry = core.ComputedFieldEntry;
@@ -269,6 +270,7 @@ test {
     _ = @import("security/mod.zig");
     _ = @import("security/jwt.zig");
     _ = @import("security/authz.zig");
+    _ = @import("http/http_date.zig");
     _ = @import("security/password.zig");
     _ = @import("template/ast.zig");
     _ = @import("template/filters.zig");

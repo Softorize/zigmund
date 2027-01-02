@@ -143,6 +143,7 @@ pub fn build(b: *std.Build) void {
         "tests/conformance/http_client_test.zig",
         "tests/conformance/jwt_jwks_test.zig",
         "tests/conformance/authz_policy_test.zig",
+        "tests/conformance/api_deprecation_test.zig",
         "tests/parity/matrix_test.zig",
         "tests/perf/smoke_test.zig",
         "tests/perf/microbench_test.zig",

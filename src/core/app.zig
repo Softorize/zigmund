@@ -1,4 +1,5 @@
 const std = @import("std");
+const http_date = @import("../http/http_date.zig");
 const zio = @import("../runtime/io.zig");
 const types = @import("types.zig");
 const router_mod = @import("router.zig");
@@ -1231,6 +1232,7 @@ pub const App = struct {
                 route_response.deinit(self.allocator);
                 return Response.text("internal server error").withStatus(.internal_server_error);
             };
+            if (route.options.deprecation) |dep| self.applyDeprecationHeaders(dep, &route_response);
             return route_response;
         }
 
@@ -2200,6 +2202,22 @@ pub const App = struct {
             .path = req.path,
             .detail = detail,
         });
+    }
+
+    fn applyDeprecationHeaders(self: *App, dep: types.Deprecation, response: *Response) void {
+        if (response.hasHeader("deprecation")) return; // the handler set its own
+        var buf: [96]u8 = undefined;
+        const since = std.fmt.bufPrint(&buf, "@{d}", .{dep.since_unix}) catch return;
+        response.setHeader(self.allocator, "deprecation", since) catch return;
+        if (dep.sunset_unix) |sunset| {
+            var date_buf: [32]u8 = undefined;
+            response.setHeader(self.allocator, "sunset", http_date.format(&date_buf, sunset)) catch return;
+        }
+        if (dep.link) |link| {
+            const value = self.allocator.print("<{s}>; rel=\"deprecation\"; type=\"text/html\"", .{link}) catch return;
+            defer self.allocator.free(value);
+            response.setHeader(self.allocator, "link", value) catch return;
+        }
     }
 
     fn applyResponseModelShaping(

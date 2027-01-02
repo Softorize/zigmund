@@ -434,6 +434,9 @@ pub const RouteOptions = struct {
     dependencies: []const DependencySpec = &.{},
     responses: []const ResponseSpec = &.{},
     deprecated: bool = false,
+    /// Deprecation lifecycle: emits `Deprecation`/`Sunset`/`Link` headers and
+    /// marks the operation deprecated in OpenAPI.
+    deprecation: ?Deprecation = null,
     operation_id: ?[]const u8 = null,
     default_response_class: ?[]const u8 = null,
 };
@@ -476,6 +479,9 @@ pub const StoredRouteOptions = struct {
     injected_request_bodies: []const InjectedRequestBody = &.{},
     responses: []const ResponseSpec = &.{},
     deprecated: bool = false,
+    /// Deprecation lifecycle: emits `Deprecation`/`Sunset`/`Link` headers and
+    /// marks the operation deprecated in OpenAPI.
+    deprecation: ?Deprecation = null,
     operation_id: ?[]const u8 = null,
     default_response_class: ?[]const u8 = null,
 };
@@ -515,11 +521,22 @@ pub fn storeRouteOptions(opts: RouteOptions) StoredRouteOptions {
         .injected_parameters = &.{},
         .injected_request_bodies = &.{},
         .responses = opts.responses,
-        .deprecated = opts.deprecated,
+        .deprecated = opts.deprecated or opts.deprecation != null,
+        .deprecation = opts.deprecation,
         .operation_id = opts.operation_id,
         .default_response_class = opts.default_response_class,
     };
 }
+
+/// API deprecation metadata (RFC 9745 `Deprecation`, RFC 8594 `Sunset`).
+pub const Deprecation = struct {
+    /// When the operation was (or will be) deprecated, in Unix seconds.
+    since_unix: i64,
+    /// When it stops working, in Unix seconds.
+    sunset_unix: ?i64 = null,
+    /// Documentation on the deprecation / migration (`Link: <...>; rel="deprecation"`).
+    link: ?[]const u8 = null,
+};
 
 pub const WebSocketRouteOptions = struct {
     name: ?[]const u8 = null,
