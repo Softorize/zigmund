@@ -95,6 +95,12 @@ pub const App = struct {
         path: []const u8,
         status: std.http.Status,
         latency_us: u64,
+        /// The caller's span (from an incoming `traceparent`), or "".
+        parent_span_id: []const u8 = "",
+        /// Matched route template (e.g. `/orders/{id}`), or null when unmatched.
+        route: ?[]const u8 = null,
+        /// Wall-clock start of the request, Unix nanoseconds.
+        start_unix_ns: i128 = 0,
     };
 
     pub const AccessLogEvent = struct {
@@ -1925,7 +1931,7 @@ pub const App = struct {
         }
         const latency_us = observability.elapsedMicros(start_ns);
         self.emitTelemetry(req, response.status, latency_us);
-        self.emitTrace(req, response.status, latency_us);
+        self.emitTrace(req, response.status, latency_us, start_ns);
         self.emitAccessLog(req, response.status, latency_us);
         self.emitMetrics(req, response.status, latency_us);
     }
@@ -1978,7 +1984,7 @@ pub const App = struct {
         }
     }
 
-    fn emitTrace(self: *const App, req: *const Request, status: std.http.Status, latency_us: u64) void {
+    fn emitTrace(self: *const App, req: *const Request, status: std.http.Status, latency_us: u64, start_ns: i128) void {
         if (self.trace_sink == null and !self.cfg.structured_trace_logs) return;
 
         const trace_identity = buildTraceIdentity(req);
@@ -1995,6 +2001,9 @@ pub const App = struct {
             .path = path,
             .status = status,
             .latency_us = latency_us,
+            .parent_span_id = req.dependency("parent_span_id") orelse "",
+            .route = req.dependency("zigmund.route.path_template"),
+            .start_unix_ns = start_ns,
         };
 
         if (self.trace_sink) |sink| {

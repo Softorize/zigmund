@@ -155,6 +155,7 @@ mountVersionedRouters
 mw
 negotiateContentType
 openapi
+otlp
 pagination
 params
 parseAuthorizationHeader
