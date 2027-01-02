@@ -5,7 +5,9 @@
 //! * retries with exponential backoff for idempotent methods on connection
 //!   errors and 502/503/504;
 //! * W3C trace-context and request-id propagation from the inbound request;
-//! * an optional base URL.
+//! * an optional base URL;
+//! * an optional circuit breaker (fail fast after consecutive failures, then a
+//!   single half-open probe) and bulkhead (cap on concurrent calls).
 //!
 //! ```zig
 //! var client = zigmund.HttpClient.init(allocator, .{ .base_url = "http://inventory:8080" });
@@ -27,6 +29,67 @@ pub const ClientOptions = struct {
     /// Largest response body accepted.
     max_response_bytes: usize = 16 * 1024 * 1024,
     user_agent: []const u8 = "zigmund-http-client",
+    /// Stop calling a failing upstream for a while (returns `error.CircuitOpen`).
+    circuit_breaker: ?CircuitBreakerOptions = null,
+    /// Reject calls beyond this many in flight (returns `error.BulkheadFull`).
+    max_concurrent: ?u32 = null,
+};
+
+pub const CircuitBreakerOptions = struct {
+    /// Consecutive failed calls (after retries) that open the circuit.
+    failure_threshold: u32 = 5,
+    /// How long the circuit stays open before a probe is allowed.
+    open_ms: u64 = 30_000,
+    /// 5xx statuses that count as failures (connection errors and timeouts always do).
+    failure_statuses: []const std.http.Status = &.{ .internal_server_error, .bad_gateway, .service_unavailable, .gateway_timeout },
+};
+
+pub const BreakerState = enum { closed, open, half_open };
+
+const Breaker = struct {
+    mutex: zio.Mutex = .{},
+    state: BreakerState = .closed,
+    failures: u32 = 0,
+    opened_at_ms: i64 = 0,
+    probe_in_flight: bool = false,
+
+    /// Returns false when the call must be rejected.
+    fn admit(b: *Breaker, opts: CircuitBreakerOptions) bool {
+        b.mutex.lock();
+        defer b.mutex.unlock();
+        switch (b.state) {
+            .closed => return true,
+            .open => {
+                if (zio.milliTimestamp() - b.opened_at_ms < @as(i64, @intCast(opts.open_ms))) return false;
+                b.state = .half_open;
+                b.probe_in_flight = true;
+                return true;
+            },
+            .half_open => {
+                if (b.probe_in_flight) return false;
+                b.probe_in_flight = true;
+                return true;
+            },
+        }
+    }
+
+    fn record(b: *Breaker, opts: CircuitBreakerOptions, ok: bool) void {
+        b.mutex.lock();
+        defer b.mutex.unlock();
+        if (ok) {
+            b.state = .closed;
+            b.failures = 0;
+            b.probe_in_flight = false;
+            return;
+        }
+        b.failures +|= 1;
+        if (b.state == .half_open or b.failures >= opts.failure_threshold) {
+            if (b.state != .open) std.log.warn("http client circuit opened after {d} consecutive failures", .{b.failures});
+            b.state = .open;
+            b.opened_at_ms = zio.milliTimestamp();
+            b.probe_in_flight = false;
+        }
+    }
 };
 
 pub const SendOptions = struct {
@@ -63,6 +126,15 @@ pub const HttpClient = struct {
     allocator: std.mem.Allocator,
     options: ClientOptions,
     inner: std.http.Client,
+    breaker: Breaker = .{},
+    in_flight: std.atomic.Value(u32) = .init(0),
+
+    /// Current circuit-breaker state (always `.closed` when the breaker is disabled).
+    pub fn circuitState(self: *HttpClient) BreakerState {
+        self.breaker.mutex.lock();
+        defer self.breaker.mutex.unlock();
+        return self.breaker.state;
+    }
 
     pub fn init(allocator: std.mem.Allocator, options: ClientOptions) HttpClient {
         return .{
@@ -79,6 +151,40 @@ pub const HttpClient = struct {
     /// Send a request. `ctx` (the inbound request, optional) supplies trace
     /// context and request id for propagation.
     pub fn send(
+        self: *HttpClient,
+        ctx: ?*const Request,
+        method: std.http.Method,
+        path_or_url: []const u8,
+        opts: SendOptions,
+    ) !ClientResponse {
+        if (self.options.max_concurrent) |cap| {
+            if (self.in_flight.fetchAdd(1, .acq_rel) >= cap) {
+                _ = self.in_flight.fetchSub(1, .acq_rel);
+                return error.BulkheadFull;
+            }
+        }
+        defer if (self.options.max_concurrent != null) {
+            _ = self.in_flight.fetchSub(1, .acq_rel);
+        };
+
+        const cb = self.options.circuit_breaker orelse return self.sendUnguarded(ctx, method, path_or_url, opts);
+        if (!self.breaker.admit(cb)) return error.CircuitOpen;
+        const result = self.sendUnguarded(ctx, method, path_or_url, opts);
+        const ok = if (result) |r| std.mem.indexOfScalar(std.http.Status, cb.failure_statuses, r.status) == null else |err| switch (err) {
+            // Local problems say nothing about the upstream's health.
+            error.OutOfMemory, error.Canceled => {
+                self.breaker.mutex.lock();
+                self.breaker.probe_in_flight = false;
+                self.breaker.mutex.unlock();
+                return result;
+            },
+            else => false,
+        };
+        self.breaker.record(cb, ok);
+        return result;
+    }
+
+    fn sendUnguarded(
         self: *HttpClient,
         ctx: ?*const Request,
         method: std.http.Method,

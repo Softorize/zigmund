@@ -284,6 +284,10 @@ pub const JwtValidationError = error{
 
 pub const VerifiedHS256Bearer = struct {
     secret: []const u8,
+    /// Secrets being rotated out: still accepted for verification, never used
+    /// to sign. Put the new secret in `secret` and the old one here until all
+    /// tokens signed with it have expired.
+    previous_secrets: []const []const u8 = &.{},
     validation: JwtValidationOptions = .{},
     auto_error: bool = true,
 
@@ -294,7 +298,7 @@ pub const VerifiedHS256Bearer = struct {
             return null;
         }
 
-        validateHs256JwtToken(token.?, self.secret, self.validation) catch |err| switch (err) {
+        validateHs256JwtTokenWithRotation(token.?, self.secret, self.previous_secrets, self.validation) catch |err| switch (err) {
             error.JwtScopeMismatch => return error.InsufficientScope,
             else => {
                 if (self.auto_error) return error.Unauthorized;
@@ -404,6 +408,26 @@ pub fn validateHs256JwtToken(
     }
 
     try validateJwtClaims(payload_json, options);
+}
+
+/// Like `validateHs256JwtToken`, but also accepts tokens signed with one of
+/// `previous` (key rotation). Claims errors are reported from the first key
+/// whose signature matches.
+pub fn validateHs256JwtTokenWithRotation(
+    token: []const u8,
+    current: []const u8,
+    previous: []const []const u8,
+    options: JwtValidationOptions,
+) JwtValidationError!void {
+    validateHs256JwtToken(token, current, options) catch |err| {
+        if (err != error.JwtSignatureMismatch) return err;
+        for (previous) |secret| {
+            if (validateHs256JwtToken(token, secret, options)) |_| return else |prev_err| {
+                if (prev_err != error.JwtSignatureMismatch) return prev_err;
+            }
+        }
+        return err;
+    };
 }
 
 pub fn signHs256JwtToken(
@@ -908,4 +932,17 @@ test "hs256 validator rejects short secrets and tokens without exp" {
     const float_exp = try makeHs256Jwt(std.testing.allocator, "{\"alg\":\"HS256\",\"typ\":\"JWT\"}", "{\"exp\":1.7e9}", secret);
     defer std.testing.allocator.free(float_exp);
     try std.testing.expectError(error.JwtExpired, validateHs256JwtToken(float_exp, secret, .{ .current_time_seconds = 1_800_000_000 }));
+}
+
+test "HS256 key rotation accepts previous secrets but signs with the current one" {
+    const old_secret = "old-secret-old-secret-old-secret!";
+    const new_secret = "new-secret-new-secret-new-secret!";
+    const opts: JwtValidationOptions = .{ .current_time_seconds = 1_000 };
+    const old_token = try signHs256JwtToken(std.testing.allocator, .{ .sub = "u", .exp = 2_000 }, old_secret);
+    defer std.testing.allocator.free(old_token);
+
+    try std.testing.expectError(error.JwtSignatureMismatch, validateHs256JwtToken(old_token, new_secret, opts));
+    try validateHs256JwtTokenWithRotation(old_token, new_secret, &.{old_secret}, opts);
+    try std.testing.expectError(error.JwtSignatureMismatch, validateHs256JwtTokenWithRotation(old_token, new_secret, &.{"other-secret-other-secret-other!!"}, opts));
+    try std.testing.expectError(error.JwtExpired, validateHs256JwtTokenWithRotation(old_token, new_secret, &.{old_secret}, .{ .current_time_seconds = 9_000 }));
 }

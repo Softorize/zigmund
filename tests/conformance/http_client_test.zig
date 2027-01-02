@@ -124,3 +124,62 @@ test "http client does not forward credentials across origins on redirect" {
     defer res.deinit();
     try std.testing.expect(std.mem.indexOf(u8, res.body, "secret-token") == null);
 }
+
+var upstream_healthy: std.atomic.Value(bool) = .init(false);
+var upstream_calls: std.atomic.Value(u32) = .init(0);
+
+fn maybeDownHandler(req: *zigmund.Request, allocator: std.mem.Allocator) !zigmund.Response {
+    _ = req;
+    _ = upstream_calls.fetchAdd(1, .monotonic);
+    if (!upstream_healthy.load(.monotonic)) return zigmund.Response.text("down").withStatus(.internal_server_error);
+    return zigmund.Response.json(allocator, .{ .ok = true });
+}
+
+test "http client circuit breaker fails fast while open and recovers through a probe" {
+    upstream_healthy.store(false, .monotonic);
+    upstream_calls.store(0, .monotonic);
+    const port = try tnet.reservePort();
+    var app = try zigmund.App.init(std.heap.smp_allocator, .{ .title = "upstream", .version = "1" });
+    defer app.deinit();
+    try app.get("/maybe", maybeDownHandler, .{});
+    var ctx: ServeCtx = .{ .app = &app, .cfg = .{
+        .host = "127.0.0.1",
+        .port = port,
+        .accept_poll_interval_ms = 10,
+        .install_signal_handlers = false,
+        .shutdown_grace_period_ms = 100,
+    } };
+    const thread = try std.Thread.spawn(.{}, serveThread, .{&ctx});
+    defer {
+        app.requestShutdown();
+        thread.join();
+    }
+    var probe = try tnet.connectWithRetry(try tnet.address("127.0.0.1", port));
+    probe.close();
+
+    const base = try std.testing.allocator.print("http://127.0.0.1:{d}", .{port});
+    defer std.testing.allocator.free(base);
+    var client = zigmund.HttpClient.init(std.heap.smp_allocator, .{
+        .base_url = base,
+        .max_retries = 0,
+        .circuit_breaker = .{ .failure_threshold = 3, .open_ms = 200 },
+    });
+    defer client.deinit();
+
+    for (0..3) |_| {
+        var r = try client.send(null, .GET, "/maybe", .{});
+        r.deinit();
+    }
+    try std.testing.expectEqual(zigmund.http_client.BreakerState.open, client.circuitState());
+    const calls_when_opened = upstream_calls.load(.monotonic);
+    try std.testing.expectError(error.CircuitOpen, client.send(null, .GET, "/maybe", .{}));
+    try std.testing.expectEqual(calls_when_opened, upstream_calls.load(.monotonic));
+
+    // After open_ms a single probe goes through; a healthy upstream closes the circuit.
+    zigmund.runtime.io.sleep(250 * std.time.ns_per_ms);
+    upstream_healthy.store(true, .monotonic);
+    var ok = try client.send(null, .GET, "/maybe", .{});
+    defer ok.deinit();
+    try std.testing.expect(ok.isSuccess());
+    try std.testing.expectEqual(zigmund.http_client.BreakerState.closed, client.circuitState());
+}

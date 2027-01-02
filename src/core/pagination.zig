@@ -116,6 +116,8 @@ pub const CursorOptions = struct {
     /// When set, cursors carry an HMAC-SHA256 tag and tampered cursors are
     /// rejected (422). Use a key of at least 32 random bytes.
     signing_key: ?[]const u8 = null,
+    /// Keys being rotated out: cursors signed with them still decode.
+    previous_signing_keys: []const []const u8 = &.{},
 };
 
 pub const CursorPage = struct {
@@ -129,7 +131,7 @@ pub const CursorPage = struct {
     /// on the first page; records a 422 validation issue for a bad cursor.
     pub fn decode(self: CursorPage, comptime T: type, arena: std.mem.Allocator) !?T {
         const raw = self.cursor orelse return null;
-        return decodeCursor(T, arena, raw, self.options.signing_key) catch |err| switch (err) {
+        return decodeCursorRotating(T, arena, raw, self.options.signing_key, self.options.previous_signing_keys) catch |err| switch (err) {
             error.OutOfMemory => return error.OutOfMemory,
             else => {
                 try self.req.addValidationIssue(.{
@@ -215,6 +217,17 @@ pub fn decodeCursor(comptime T: type, arena: std.mem.Allocator, raw: []const u8,
     return std.json.parseFromSliceLeaky(T, arena, json, .{}) catch |err| switch (err) {
         error.OutOfMemory => error.OutOfMemory,
         else => error.InvalidCursor,
+    };
+}
+
+/// `decodeCursor`, also accepting cursors signed with one of `previous` keys.
+pub fn decodeCursorRotating(comptime T: type, arena: std.mem.Allocator, raw: []const u8, signing_key: ?[]const u8, previous: []const []const u8) CursorError!T {
+    return decodeCursor(T, arena, raw, signing_key) catch |err| {
+        if (err != error.InvalidCursor or signing_key == null) return err;
+        for (previous) |k| {
+            if (decodeCursor(T, arena, raw, k)) |v| return v else |_| {}
+        }
+        return err;
     };
 }
 
