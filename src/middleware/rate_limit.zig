@@ -3,6 +3,7 @@ const zio = @import("../runtime/io.zig");
 const App = @import("../core/app.zig").App;
 const Request = @import("../http/request.zig").Request;
 const Response = @import("../http/response.zig").Response;
+const kv_store = @import("../integrations/kv_store.zig");
 
 pub const RateLimitOptions = struct {
     /// Maximum requests per window.
@@ -17,6 +18,12 @@ pub const RateLimitOptions = struct {
     /// Upper bound on tracked client keys. Expired windows are swept first;
     /// if still full, the oldest window is evicted.
     max_tracked_keys: usize = 100_000,
+    /// Shared counter store (e.g. `zigmund.redis.RedisStore.store()`), so the
+    /// limit holds across replicas. Null keeps counters in this process.
+    store: ?kv_store.KvStore = null,
+    /// When the shared store is unreachable: true lets requests through
+    /// (logged), false rejects them with 503.
+    fail_open: bool = true,
 };
 
 const WindowEntry = struct {
@@ -87,6 +94,23 @@ const RateLimitState = struct {
         const key = getClientKey(self.options, req, &key_buf);
         const now = currentTimestamp();
         const window_seconds = @as(i64, self.options.window_seconds);
+
+        if (self.options.store) |store| {
+            var full_buf: [160]u8 = undefined;
+            const full_key = std.fmt.bufPrint(&full_buf, "rl:{s}", .{key[0..@min(key.len, 150)]}) catch unreachable;
+            const counted = store.incrWindow(full_key, self.options.window_seconds) catch |err| {
+                std.log.warn("rate limit store unavailable ({s}); {s}", .{ @errorName(err), if (self.options.fail_open) "allowing request" else "rejecting request" });
+                if (!self.options.fail_open) return error.StoreUnavailable;
+                return .{ .limit = self.options.max_requests, .remaining = self.options.max_requests, .reset = now + window_seconds, .exceeded = false };
+            };
+            const count: u32 = @intCast(@min(counted.count, std.math.maxInt(u32)));
+            return .{
+                .limit = self.options.max_requests,
+                .remaining = remainingRequests(self.options.max_requests, count),
+                .reset = now + counted.reset_in_seconds,
+                .exceeded = count > self.options.max_requests,
+            };
+        }
 
         self.mutex.lock();
         defer self.mutex.unlock();
@@ -184,7 +208,15 @@ pub fn requestHook(req: *Request, allocator: std.mem.Allocator) !void {
 fn requestHookWithContext(req: *Request, allocator: std.mem.Allocator, context: ?*anyopaque) !void {
     _ = allocator;
     const state = contextToState(context) orelse return;
-    const observation = try state.observe(req);
+    const observation = state.observe(req) catch |err| switch (err) {
+        error.StoreUnavailable => {
+            var response = Response.text("{\"detail\":\"Rate limiter unavailable\"}").withStatus(.service_unavailable);
+            response.content_type = "application/json";
+            req.respondEarly(response);
+            return;
+        },
+        else => return err,
+    };
     try writeObservation(req, observation);
     if (observation.exceeded) {
         // Reject before the handler runs; the response hook adds headers.

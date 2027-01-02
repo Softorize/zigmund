@@ -17,7 +17,7 @@ jobs:
         with:
           version: 0.17.1
       - name: Install system dependencies
-        run: sudo apt-get update && sudo apt-get install -y ripgrep libssl-dev zlib1g-dev
+        run: sudo apt-get update && sudo apt-get install -y ripgrep libssl-dev zlib1g-dev redis-server
       - name: Check formatting
         run: zig fmt --check src tests examples tools build.zig build.zig.zon
       - name: Run tests
