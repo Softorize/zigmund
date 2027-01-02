@@ -39,6 +39,10 @@ fn fingerprint(name: []const u8) u64 {
 
 pub fn generate(allocator: std.mem.Allocator, opts: Options) ![]const u8 {
     if (!isValidName(opts.name)) return error.InvalidProjectName;
+    if (opts.zigmund_path) |p| {
+        // Written into a ZON string literal.
+        if (std.mem.indexOfAny(u8, p, "\"\\\n\r") != null) return error.InvalidZigmundPath;
+    }
     const root = opts.dir orelse opts.name;
     const io = zio.get();
     const cwd = std.Io.Dir.cwd();

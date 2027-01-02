@@ -914,7 +914,11 @@ fn runNew(allocator: std.mem.Allocator, args: anytype) !void {
             try writeStdout("note: could not run `zig fetch`; add the dependency with: zig fetch --save=zigmund " ++ "git+https://github.com/Softorize/zigmund\n");
             return;
         };
-        _ = child.wait(zio.get()) catch {};
+        const term = child.wait(zio.get()) catch null;
+        const ok = if (term) |t| t == .exited and t.exited == 0 else false;
+        if (!ok) {
+            try writeStdout("warning: `zig fetch` failed; add the dependency with: zig fetch --save=zigmund git+https://github.com/Softorize/zigmund\n");
+        }
     }
     const msg = try allocator.print("created {s}/\n  cd {s} && zig build test && zig build run -- serve --port 8000\n", .{ root, root });
     defer allocator.free(msg);

@@ -15,8 +15,10 @@
 //! Vixie cron).
 //!
 //! With `lock_store` set, each run first claims a key in the shared store, so
-//! with N replicas a job runs once per tick instead of N times. A job that is
-//! still running when its next tick comes is skipped, not run concurrently.
+//! with N replicas a job runs once per tick instead of N times. Each job has
+//! its own thread, so a slow job never delays another; a job that is still
+//! running when its next tick comes is skipped, not run concurrently. Cron
+//! minutes missed while a job was running are caught up with one run.
 const std = @import("std");
 const zio = @import("../runtime/io.zig");
 const kv_store = @import("kv_store.zig");
@@ -59,8 +61,9 @@ pub const Cron = struct {
             .days = @intCast(try parseField(fields[2], 1, 31)),
             .months = @intCast(try parseField(fields[3], 1, 12)),
             .weekdays = @intCast(weekdays & 0x7f),
-            .days_restricted = !std.mem.eql(u8, fields[2], "*"),
-            .weekdays_restricted = !std.mem.eql(u8, fields[4], "*"),
+            // Vixie cron: a day field starting with "*" (e.g. "*/2") is unrestricted.
+            .days_restricted = fields[2][0] != '*',
+            .weekdays_restricted = fields[4][0] != '*',
         };
     }
 
@@ -139,7 +142,8 @@ pub const Scheduler = struct {
     options: Options,
     jobs: std.ArrayList(*Job) = .empty,
     stop_flag: std.atomic.Value(bool) = .init(false),
-    thread: ?std.Thread = null,
+    threads: std.ArrayList(std.Thread) = .empty,
+    started: bool = false,
 
     pub fn init(allocator: std.mem.Allocator, options: Options) Scheduler {
         return .{ .allocator = allocator, .options = options };
@@ -149,6 +153,7 @@ pub const Scheduler = struct {
         self.stop();
         for (self.jobs.items) |job| self.allocator.destroy(job);
         self.jobs.deinit(self.allocator);
+        self.threads.deinit(self.allocator);
     }
 
     /// Run `func` every `interval_ms` (first run one interval after start).
@@ -163,7 +168,7 @@ pub const Scheduler = struct {
     }
 
     fn add(self: *Scheduler, name: []const u8, schedule: Schedule, func: JobFn) !void {
-        if (self.thread != null) return error.SchedulerRunning;
+        if (self.started) return error.SchedulerRunning;
         const job = try self.allocator.create(Job);
         errdefer self.allocator.destroy(job);
         job.* = .{ .name = name, .schedule = schedule, .func = func };
@@ -171,21 +176,26 @@ pub const Scheduler = struct {
     }
 
     pub fn start(self: *Scheduler) !void {
-        if (self.thread != null) return;
+        if (self.started) return;
         const now = zio.milliTimestamp();
         for (self.jobs.items) |job| switch (job.schedule) {
             .every_ms => |ms| job.next_due_ms = now + @as(i64, @intCast(ms)),
             .cron => job.last_cron_minute = @divFloor(now, 60_000), // don't fire for the current minute retroactively
         };
         self.stop_flag.store(false, .release);
-        self.thread = try std.Thread.spawn(.{}, loop, .{self});
+        self.started = true;
+        errdefer self.stop();
+        for (self.jobs.items) |job| {
+            try self.threads.append(self.allocator, try std.Thread.spawn(.{}, jobLoop, .{ self, job }));
+        }
     }
 
     /// Stop scheduling and wait for running jobs to finish.
     pub fn stop(self: *Scheduler) void {
         self.stop_flag.store(true, .release);
-        if (self.thread) |t| t.join();
-        self.thread = null;
+        for (self.threads.items) |t| t.join();
+        self.threads.clearRetainingCapacity();
+        self.started = false;
     }
 
     pub fn runCount(self: *Scheduler, name: []const u8) u64 {
@@ -193,32 +203,41 @@ pub const Scheduler = struct {
         return 0;
     }
 
-    fn loop(self: *Scheduler) void {
+    fn jobLoop(self: *Scheduler, job: *Job) void {
         while (!self.stop_flag.load(.acquire)) {
-            self.tick(zio.milliTimestamp());
+            self.tickJob(job, zio.milliTimestamp());
             zio.sleep(self.options.tick_ms * std.time.ns_per_ms);
         }
     }
 
+    /// Check every job once at `now_ms` (used by tests; threads call tickJob).
     fn tick(self: *Scheduler, now_ms: i64) void {
-        for (self.jobs.items) |job| {
-            var slot: i64 = undefined;
-            switch (job.schedule) {
-                .every_ms => |ms| {
-                    if (now_ms < job.next_due_ms) continue;
-                    slot = @divFloor(now_ms, @as(i64, @intCast(ms)));
-                    job.next_due_ms = now_ms + @as(i64, @intCast(ms));
-                },
-                .cron => |c| {
-                    const minute = @divFloor(now_ms, 60_000);
-                    if (minute == job.last_cron_minute) continue;
-                    job.last_cron_minute = minute;
-                    if (!c.matches(minute * 60)) continue;
-                    slot = minute;
-                },
-            }
-            self.runJob(job, slot);
+        for (self.jobs.items) |job| self.tickJob(job, now_ms);
+    }
+
+    fn tickJob(self: *Scheduler, job: *Job, now_ms: i64) void {
+        var slot: i64 = undefined;
+        switch (job.schedule) {
+            .every_ms => |ms| {
+                if (now_ms < job.next_due_ms) return;
+                slot = @divFloor(now_ms, @as(i64, @intCast(ms)));
+                job.next_due_ms = now_ms + @as(i64, @intCast(ms));
+            },
+            .cron => |c| {
+                const minute = @divFloor(now_ms, 60_000);
+                if (minute <= job.last_cron_minute) return;
+                // Catch up on minutes missed while the job (or the host) was busy,
+                // but run at most once, for the latest matching minute (look back <= 1 day).
+                var m = @max(job.last_cron_minute + 1, minute - 24 * 60);
+                var matched: ?i64 = null;
+                while (m <= minute) : (m += 1) {
+                    if (c.matches(m * 60)) matched = m;
+                }
+                job.last_cron_minute = minute;
+                slot = matched orelse return;
+            },
         }
+        self.runJob(job, slot);
     }
 
     fn runJob(self: *Scheduler, job: *Job, slot: i64) void {
@@ -293,4 +312,24 @@ test "interval jobs run and shared locks elect one runner per tick" {
     a.tick(6_000);
     b.tick(6_000);
     try std.testing.expectEqual(@as(u32, 2), test_runs.load(.monotonic));
+}
+
+test "cron catches up missed minutes once and treats */n day fields as unrestricted" {
+    test_runs.store(0, .monotonic);
+    var s = Scheduler.init(std.testing.allocator, .{});
+    defer s.deinit();
+    try s.cron("nightly", "30 2 * * *", testJob);
+    const job = s.jobs.items[0];
+    // Last checked at 02:00; next check happens at 03:10 (a long job blocked us).
+    job.last_cron_minute = @divFloor(1_699_927_200, 60); // 2023-11-14 02:00
+    s.tick(1_699_931_400 * 1000); // 03:10
+    try std.testing.expectEqual(@as(u32, 1), test_runs.load(.monotonic));
+    s.tick(1_699_931_460 * 1000); // 03:11: nothing due
+    try std.testing.expectEqual(@as(u32, 1), test_runs.load(.monotonic));
+
+    // "*/2" day-of-month with a weekday restriction: AND semantics (Vixie cron).
+    const c = try Cron.parse("0 0 */2 * 1");
+    try std.testing.expect(!c.matches(1_698_796_800)); // Wed 2023-11-01: odd day, not Monday
+    try std.testing.expect(!c.matches(1_700_438_400)); // Mon 2023-11-20: Monday, even day
+    try std.testing.expect(c.matches(1_699_833_600)); // Mon 2023-11-13: odd day and Monday
 }

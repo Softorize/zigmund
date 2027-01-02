@@ -12,7 +12,9 @@ pub fn formatAlloc(allocator: std.mem.Allocator, unix_seconds: i64) ![]u8 {
 
 /// Format into `buf` (29 bytes are always enough).
 pub fn format(buf: *[32]u8, unix_seconds: i64) []const u8 {
-    const secs: u64 = if (unix_seconds <= 0) 0 else @intCast(unix_seconds);
+    // Clamp to 9999-12-31T23:59:59Z: std's calendar math is not meant for
+    // far-future values and IMF-fixdate has a 4-digit year.
+    const secs: u64 = if (unix_seconds <= 0) 0 else @intCast(@min(unix_seconds, 253_402_300_799));
     const epoch_seconds = std.time.epoch.EpochSeconds{ .secs = secs };
     const epoch_day = epoch_seconds.getEpochDay();
     const year_day = epoch_day.calculateYearDay();
@@ -36,4 +38,5 @@ test "formats IMF-fixdate" {
     var buf: [32]u8 = undefined;
     try std.testing.expectEqualStrings("Sun, 06 Nov 1994 08:49:37 GMT", format(&buf, 784111777));
     try std.testing.expectEqualStrings("Thu, 01 Jan 1970 00:00:00 GMT", format(&buf, -5));
+    try std.testing.expectEqualStrings("Fri, 31 Dec 9999 23:59:59 GMT", format(&buf, std.math.maxInt(i64)));
 }

@@ -33,7 +33,9 @@ pub const IdempotencyOptions = struct {
     /// How long a request may hold a key "in progress" before a retry is
     /// allowed to take it over (covers lost responses / crashed handlers).
     in_progress_lease_seconds: i64 = 60,
-    /// Scope keys per caller, e.g. by API key or user id. Defaults to none.
+    /// Scope keys per caller, e.g. by API key or tenant id. Without it, keys
+    /// are scoped by a hash of the `Authorization` header, so one caller can
+    /// never replay another caller's stored response.
     scope_func: ?*const fn (*Request) []const u8 = null,
     /// Shared store for multi-replica deployments. Null keeps keys in process.
     store: ?kv_store.KvStore = null,
@@ -47,6 +49,8 @@ const StoredHeader = struct { name: []u8, value: []u8 };
 const Entry = struct {
     fingerprint: u64,
     created_at: i64,
+    /// Identifies the request that holds the key; only it may complete it.
+    claim: u64 = 0,
     in_progress: bool = true,
     status: std.http.Status = .ok,
     content_type: []u8 = &.{},
@@ -57,7 +61,8 @@ const Entry = struct {
 /// Headers that describe the connection or this particular delivery, not the
 /// stored result.
 fn isReplayableHeader(name: []const u8) bool {
-    const skip = [_][]const u8{ "connection", "keep-alive", "transfer-encoding", "content-length", "idempotent-replayed", "date", "x-request-id", "x-correlation-id", "traceresponse" };
+    // set-cookie: a replay must never hand out the original caller's session.
+    const skip = [_][]const u8{ "connection", "keep-alive", "transfer-encoding", "content-length", "idempotent-replayed", "date", "x-request-id", "x-correlation-id", "traceresponse", "set-cookie" };
     for (skip) |s| if (std.ascii.eqlIgnoreCase(s, name)) return false;
     return true;
 }
@@ -120,8 +125,27 @@ fn fingerprintOf(req: *const Request) u64 {
 }
 
 fn scopedKey(buf: []u8, state: *State, req: *Request, key: []const u8) ?[]const u8 {
-    const scope = if (state.options.scope_func) |f| f(req) else "";
-    return std.fmt.bufPrint(buf, "{s}\x00{s}\x00{s}\x00{s}", .{ @tagName(req.method), req.path, scope, key }) catch null;
+    var auth_hex: [16]u8 = undefined;
+    const scope = if (state.options.scope_func) |f| f(req) else blk: {
+        const auth = req.header("authorization") orelse break :blk "";
+        var h = std.hash.Wyhash.init(0x5c09e);
+        h.update(auth);
+        auth_hex = std.fmt.bytesToHex(std.mem.toBytes(h.final()), .lower);
+        break :blk &auth_hex;
+    };
+    // The query is part of the target: `?to=alice` and `?to=bob` are different operations.
+    return std.fmt.bufPrint(buf, "{s}\x00{s}\x00{s}\x00{s}\x00{s}", .{ @tagName(req.method), req.path, req.query, scope, key }) catch null;
+}
+
+fn newClaim() u64 {
+    var b: [8]u8 = undefined;
+    zio.randomBytes(&b);
+    return std.mem.readInt(u64, &b, .little) | 1;
+}
+
+fn claimText(buf: *[16]u8, claim: u64) []const u8 {
+    buf.* = std.fmt.bytesToHex(std.mem.toBytes(claim), .lower);
+    return buf;
 }
 
 fn problem(req: *Request, status: std.http.Status, detail: []const u8) void {
@@ -190,8 +214,11 @@ fn requestHookWithContext(req: *Request, allocator: std.mem.Allocator, context: 
     }
     const owned_key = try state.allocator.dupe(u8, scoped);
     errdefer state.allocator.free(owned_key);
-    try state.entries.put(state.allocator, owned_key, .{ .fingerprint = fingerprint, .created_at = now });
+    const claim = newClaim();
+    try state.entries.put(state.allocator, owned_key, .{ .fingerprint = fingerprint, .created_at = now, .claim = claim });
     try req.setDependencyValue("_idempotency_key", scoped);
+    var claim_buf: [16]u8 = undefined;
+    try req.setDependencyValue("_idempotency_claim", claimText(&claim_buf, claim));
 }
 
 fn responseHookWithContext(req: *Request, response: *Response, allocator: std.mem.Allocator, context: ?*anyopaque) !void {
@@ -203,6 +230,10 @@ fn responseHookWithContext(req: *Request, response: *Response, allocator: std.me
     state.mutex.lock();
     defer state.mutex.unlock();
     const entry = state.entries.getPtr(scoped) orelse return;
+    // After a lease takeover the entry belongs to another request: leave it alone.
+    var claim_buf: [16]u8 = undefined;
+    const mine = req.dependency("_idempotency_claim") orelse return;
+    if (!entry.in_progress or !std.mem.eql(u8, claimText(&claim_buf, entry.claim), mine)) return;
 
     // Deadline 504: the handler's side effects may have happened. Keep the key
     // locked until its lease expires instead of inviting a duplicate retry.
@@ -257,6 +288,8 @@ const SharedRecord = struct {
     /// "p" = in progress, "c" = complete.
     s: []const u8,
     f: u64,
+    /// Claim token of the request holding an in-progress key.
+    t: []const u8 = "",
     st: u16 = 0,
     ct: []const u8 = "",
     h: []const [2][]const u8 = &.{},
@@ -290,8 +323,10 @@ fn sharedRequest(state: *State, store: kv_store.KvStore, req: *Request, allocato
     var key_buf: [70]u8 = undefined;
     const key = sharedKey(&key_buf, scoped);
     const lease: u32 = @intCast(std.math.clamp(state.options.in_progress_lease_seconds, 1, std.math.maxInt(u32)));
-    var pending_buf: [64]u8 = undefined;
-    const pending = std.fmt.bufPrint(&pending_buf, "{{\"s\":\"p\",\"f\":{d}}}", .{fingerprint}) catch unreachable;
+    var claim_buf: [16]u8 = undefined;
+    const claim = claimText(&claim_buf, newClaim());
+    var pending_buf: [96]u8 = undefined;
+    const pending = std.fmt.bufPrint(&pending_buf, "{{\"s\":\"p\",\"f\":{d},\"t\":\"{s}\"}}", .{ fingerprint, claim }) catch unreachable;
 
     var attempts: u8 = 0;
     while (attempts < 2) : (attempts += 1) {
@@ -301,6 +336,9 @@ fn sharedRequest(state: *State, store: kv_store.KvStore, req: *Request, allocato
         };
         if (claimed) {
             try req.setDependencyValue("_idempotency_key", key);
+            try req.setDependencyValue("_idempotency_claim", claim);
+            var fp_buf: [24]u8 = undefined;
+            try req.setDependencyValue("_idempotency_fp", std.fmt.bufPrint(&fp_buf, "{d}", .{fingerprint}) catch unreachable);
             return;
         }
         const raw = store.get(allocator, key) catch |err| {
@@ -347,14 +385,22 @@ fn sharedResponse(state: *State, store: kv_store.KvStore, req: *Request, respons
     if (req.deadline_exceeded) return;
     const storable = req.handler_ran and !isRetryableStatus(response.status) and
         response.stream == null and response.body.len <= state.options.max_body_bytes;
+    var arena = std.heap.ArenaAllocator.init(state.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+
+    // Only the request that holds the claim may complete or release the key
+    // (after a lease expiry another request may own it now).
+    const mine = req.dependency("_idempotency_claim") orelse return;
+    const current = (store.get(a, key) catch null) orelse return;
+    const pending = std.json.parseFromSliceLeaky(SharedRecord, a, current, .{ .ignore_unknown_fields = true }) catch return;
+    if (!std.mem.eql(u8, pending.s, "p") or !std.mem.eql(u8, pending.t, mine)) return;
+
     if (!storable) {
         store.delete(key) catch |err| std.log.warn("idempotency store delete failed: {s}", .{@errorName(err)});
         return;
     }
 
-    var arena = std.heap.ArenaAllocator.init(state.allocator);
-    defer arena.deinit();
-    const a = arena.allocator();
     var headers: std.ArrayList([2][]const u8) = .empty;
     for (response.headers.items) |h| {
         if (isReplayableHeader(h.name)) try headers.append(a, .{ h.name, h.value });
@@ -362,10 +408,7 @@ fn sharedResponse(state: *State, store: kv_store.KvStore, req: *Request, respons
     const encoder = std.base64.standard.Encoder;
     const body64 = try a.alloc(u8, encoder.calcSize(response.body.len));
     _ = encoder.encode(body64, response.body);
-    var f: u64 = 0;
-    if (store.get(a, key) catch null) |raw| {
-        if (std.json.parseFromSliceLeaky(SharedRecord, a, raw, .{ .ignore_unknown_fields = true })) |pending| f = pending.f else |_| {}
-    }
+    const f = std.fmt.parseInt(u64, req.dependency("_idempotency_fp") orelse "0", 10) catch pending.f;
     const record: SharedRecord = .{
         .s = "c",
         .f = f,

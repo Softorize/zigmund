@@ -174,3 +174,33 @@ test "OIDC discovery requires an exact issuer match" {
     const with_slash = try std.fmt.bufPrint(&slash_buf, "{s}/", .{idp_issuer});
     try std.testing.expectError(error.OidcIssuerMismatch, jwt.RemoteKeySet.fromIssuer(std.heap.smp_allocator, with_slash, .{}));
 }
+
+var lax_bearer: jwt.JwtBearer = undefined;
+fn laxUser(req: *zigmund.Request, allocator: std.mem.Allocator) !?[]const u8 {
+    _ = allocator;
+    const principal = (try lax_bearer.authenticate(req)) orelse return null;
+    return principal.subject;
+}
+
+test "JwtBearer refuses to run without issuer and audience checks" {
+    var set = try jwt.KeySet.parse(std.testing.allocator, rsa_jwks);
+    defer set.deinit();
+    lax_bearer = .{ .keys = .{ .static = &set }, .validation = .{ .current_time_seconds = now_s } };
+
+    var app = try zigmund.App.init(std.testing.allocator, .{ .title = "api", .version = "1" });
+    defer app.deinit();
+    try app.addDependency("user", laxUser);
+    try app.get("/orders", ordersHandler, .{ .dependencies = &.{.{ .name = "user" }} });
+    var client = zigmund.TestClient.init(std.testing.allocator, &app);
+
+    // A validly signed token is still rejected: the bearer is misconfigured.
+    var res = try client.requestWithHeaders(.GET, "/orders", "", &.{.{ .name = "authorization", .value = "Bearer " ++ rs256_token }});
+    defer res.deinit(std.testing.allocator);
+    try std.testing.expectEqual(.unauthorized, res.status);
+
+    lax_bearer.allow_any_issuer = true;
+    lax_bearer.allow_any_audience = true;
+    var ok = try client.requestWithHeaders(.GET, "/orders", "", &.{.{ .name = "authorization", .value = "Bearer " ++ rs256_token }});
+    defer ok.deinit(std.testing.allocator);
+    try std.testing.expectEqual(.ok, ok.status);
+}

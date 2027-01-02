@@ -333,7 +333,7 @@ pub const RemoteOptions = struct {
     /// A token with an unknown `kid` forces a refresh (key rotation), but at
     /// most this often, so forged `kid`s cannot turn into a request flood.
     min_refresh_interval_ms: u64 = 30 * 1000,
-    http: http_client.ClientOptions = .{ .timeout_ms = 5_000, .max_response_bytes = 1024 * 1024 },
+    http: http_client.ClientOptions = .{ .timeout_ms = 5_000, .max_retries = 0, .max_response_bytes = 1024 * 1024 },
 };
 
 pub const FetchError = error{ JwksFetchFailed, InvalidJwks, OutOfMemory };
@@ -356,6 +356,9 @@ pub const RemoteKeySet = struct {
     current: ?*SharedSet = null,
     fetched_at_ms: i64 = 0,
     last_attempt_ms: i64 = 0,
+    /// Issuer this key set was discovered from (`fromIssuer`); `JwtBearer`
+    /// pins it when `validation.issuer` is not set.
+    issuer: ?[]u8 = null,
 
     pub fn init(allocator: std.mem.Allocator, jwks_url: []const u8, options: RemoteOptions) !RemoteKeySet {
         return .{
@@ -372,7 +375,10 @@ pub const RemoteKeySet = struct {
         defer client.deinit();
         const jwks_uri = try discoverJwksUri(allocator, &client, issuer);
         defer allocator.free(jwks_uri);
-        return init(allocator, jwks_uri, options);
+        var set = try init(allocator, jwks_uri, options);
+        errdefer set.deinit();
+        set.issuer = try allocator.dupe(u8, issuer);
+        return set;
     }
 
     pub fn deinit(self: *RemoteKeySet) void {
@@ -382,6 +388,7 @@ pub const RemoteKeySet = struct {
         }
         self.client.deinit();
         self.allocator.free(self.url);
+        if (self.issuer) |i| self.allocator.free(i);
         self.* = undefined;
     }
 
@@ -397,8 +404,10 @@ pub const RemoteKeySet = struct {
         if (self.needsRefresh(now)) _ = self.tryRefresh(false);
 
         const shared = self.acquire() orelse blk: {
-            // First use: fetch synchronously.
-            try self.refresh();
+            // First use: fetch synchronously, but don't queue every request
+            // behind a slow or failing IdP: at most one attempt per
+            // min_refresh_interval_ms, others fail fast.
+            if (!self.tryRefresh(true)) return error.JwksFetchFailed;
             break :blk self.acquire() orelse return error.JwksFetchFailed;
         };
         const first = verifyWithKeys(shared.set.keys, arena, token, options);
@@ -429,7 +438,10 @@ pub const RemoteKeySet = struct {
         self.mutex.lock();
         const since_attempt = now - self.last_attempt_ms;
         self.mutex.unlock();
-        if (forced and since_attempt < @as(i64, @intCast(self.options.min_refresh_interval_ms))) return false;
+        // Every attempt (timed or forced) is rate limited, so an IdP outage
+        // costs one slow fetch per interval rather than one per request.
+        _ = forced;
+        if (self.last_attempt_ms != 0 and since_attempt < @as(i64, @intCast(self.options.min_refresh_interval_ms))) return false;
         self.fetchLocked() catch |err| {
             std.log.warn("jwks refresh from {s} failed: {s}", .{ self.url, @errorName(err) });
             return false;
@@ -444,7 +456,8 @@ pub const RemoteKeySet = struct {
         self.last_attempt_ms = now;
         self.mutex.unlock();
 
-        var res = self.client.send(null, .GET, self.url, .{ .headers = &.{.{ .name = "accept", .value = "application/json" }} }) catch return error.JwksFetchFailed;
+        // No caller headers: HttpClient only follows redirects for header-less requests.
+        var res = self.client.send(null, .GET, self.url, .{}) catch return error.JwksFetchFailed;
         defer res.deinit();
         if (!res.isSuccess()) return error.JwksFetchFailed;
 
@@ -505,9 +518,11 @@ pub fn discoverJwksUri(allocator: std.mem.Allocator, client: *http_client.HttpCl
     const Doc = struct { issuer: []const u8, jwks_uri: []const u8 };
     const doc = res.json(Doc, arena.allocator()) catch return error.OidcDiscoveryFailed;
     if (!std.mem.eql(u8, doc.issuer, issuer)) return error.OidcIssuerMismatch;
-    if (!std.mem.startsWith(u8, doc.jwks_uri, "https://") and !std.mem.startsWith(u8, doc.jwks_uri, "http://")) {
-        return error.OidcDiscoveryFailed;
-    }
+    // Keys fetched over plaintext could be swapped by anyone on the path, so an
+    // https issuer must publish an https jwks_uri (http only for http issuers, i.e. dev).
+    const https_ok = std.mem.startsWith(u8, doc.jwks_uri, "https://");
+    const http_ok = std.mem.startsWith(u8, doc.jwks_uri, "http://") and std.mem.startsWith(u8, issuer, "http://");
+    if (!https_ok and !http_ok) return error.OidcInsecureJwksUri;
     return allocator.dupe(u8, doc.jwks_uri);
 }
 
@@ -546,6 +561,11 @@ pub const JwtBearer = struct {
     /// exposed to `zigmund.authz` role policies. Entra ID and Keycloak
     /// realm exports use `roles`; Auth0 often a namespaced custom claim.
     roles_claim: ?[]const u8 = "roles",
+    /// Signing keys are often shared by many tenants/clients of an IdP, so
+    /// tokens must be checked for issuer and audience. Set these only if you
+    /// deliberately accept any issuer/audience for these keys.
+    allow_any_issuer: bool = false,
+    allow_any_audience: bool = false,
 
     pub fn authenticate(self: *const JwtBearer, req: *Request) (security.ResolveError || error{OutOfMemory})!?Principal {
         const token = security.bearerTokenFromHeader(req.header("authorization")) orelse {
@@ -553,7 +573,18 @@ pub const JwtBearer = struct {
             return null;
         };
         const arena = req.arena.allocator();
-        const options: VerifyOptions = .{ .validation = self.validation, .algorithms = self.algorithms };
+        var validation = self.validation;
+        if (validation.issuer == null) {
+            if (self.keys == .remote) {
+                if (self.keys.remote.issuer) |iss| validation.issuer = iss;
+            }
+        }
+        if ((validation.issuer == null and !self.allow_any_issuer) or (validation.audience == null and !self.allow_any_audience)) {
+            std.log.warn("JwtBearer requires validation.issuer and validation.audience (or allow_any_issuer/allow_any_audience); rejecting token", .{});
+            if (self.auto_error) return error.Unauthorized;
+            return null;
+        }
+        const options: VerifyOptions = .{ .validation = validation, .algorithms = self.algorithms };
         const claims = switch (self.keys) {
             .static => |set| set.verify(arena, token, options),
             .remote => |remote| remote.verify(arena, token, options),
@@ -583,6 +614,8 @@ fn applyScopes(req: *Request, arena: std.mem.Allocator, claims: std.json.Value) 
             var joined: std.ArrayList(u8) = .empty;
             for (items.items) |item| {
                 if (item != .string) continue;
+                // A scope containing a space would split into two; skip it.
+                if (std.mem.indexOfAny(u8, item.string, " \t") != null) continue;
                 if (joined.items.len > 0) try joined.append(arena, ' ');
                 try joined.appendSlice(arena, item.string);
             }

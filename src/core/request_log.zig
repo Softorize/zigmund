@@ -56,7 +56,7 @@ pub fn setSink(fn_ptr: ?SinkFn) void {
 }
 
 /// Field names containing any of these (case-insensitive) are redacted.
-pub const redacted_fragments = [_][]const u8{ "password", "passwd", "secret", "token", "authorization", "cookie", "api_key", "apikey", "credential", "private_key", "ssn", "card_number", "cvv" };
+pub const redacted_fragments = [_][]const u8{ "password", "passwd", "secret", "token", "authorization", "cookie", "api_key", "apikey", "access_key", "credential", "private_key", "jwt", "bearer", "session", "ssn", "card_number", "cvv", "iban" };
 
 pub fn isSensitiveName(name: []const u8) bool {
     var lower_buf: [64]u8 = undefined;
@@ -126,14 +126,32 @@ fn render(w: *std.Io.Writer, self: Logger, lvl: Level, msg: []const u8, fields: 
     const T = @TypeOf(fields);
     if (@typeInfo(T) == .@"struct") {
         inline for (@typeInfo(T).@"struct".field_names) |name| {
-            if (isSensitiveName(name)) {
-                try w.print(",{f}:\"[redacted]\"", .{std.json.fmt(name, .{})});
-            } else {
-                try w.print(",{f}:{f}", .{ std.json.fmt(name, .{}), std.json.fmt(@field(fields, name), .{}) });
-            }
+            try w.print(",{f}:", .{std.json.fmt(name, .{})});
+            try writeField(w, name, @field(fields, name), 0);
         }
     }
     try w.writeAll("}");
+}
+
+/// Writes a value, redacting secret-looking field names at every nesting level.
+fn writeField(w: *std.Io.Writer, comptime name: []const u8, value: anytype, comptime depth: u8) !void {
+    if (comptime isSensitiveName(name)) return w.writeAll("\"[redacted]\"");
+    const V = @TypeOf(value);
+    switch (@typeInfo(V)) {
+        .@"struct" => |info| if (!info.is_tuple and depth < 4 and !@hasDecl(V, "jsonStringify")) {
+            try w.writeAll("{");
+            inline for (info.field_names, 0..) |field_name, i| {
+                if (i != 0) try w.writeAll(",");
+                try w.print("{f}:", .{std.json.fmt(field_name, .{})});
+                try writeField(w, field_name, @field(value, field_name), depth + 1);
+            }
+            return w.writeAll("}");
+        },
+        .optional => if (value) |inner| return writeField(w, name, inner, depth) else return w.writeAll("null"),
+        .pointer => |ptr| if (ptr.size == .one and @typeInfo(ptr.child) == .@"struct") return writeField(w, name, value.*, depth),
+        else => {},
+    }
+    try w.print("{f}", .{std.json.fmt(value, .{})});
 }
 
 /// A logger carrying the request's correlation ids and route.
@@ -167,6 +185,7 @@ test "request logger writes correlated JSON and redacts secrets" {
     setSink(testSink);
     const log: Logger = .{ .request_id = "req-9", .trace_id = "4bf92f3577b34da6a3ce929d0e0e4736", .route = "/orders" };
     log.info("order created", .{ .order_id = 42, .api_token = "tok_live_abc", .note = "a \"quoted\" value" });
+    log.info("login", .{ .form = .{ .user = "ann", .password = "hunter2" } });
     log.debug("hidden", .{});
     setLevel(.debug);
     log.debug("shown", .{});
@@ -174,8 +193,10 @@ test "request logger writes correlated JSON and redacts secrets" {
     const out = test_lines.items;
     try std.testing.expect(std.mem.indexOf(u8, out, "\"msg\":\"order created\",\"request_id\":\"req-9\",\"trace_id\":\"4bf92f3577b34da6a3ce929d0e0e4736\",\"route\":\"/orders\",\"order_id\":42,\"api_token\":\"[redacted]\"") != null);
     try std.testing.expect(std.mem.indexOf(u8, out, "tok_live_abc") == null);
+    try std.testing.expect(std.mem.indexOf(u8, out, "hunter2") == null);
+    try std.testing.expect(std.mem.indexOf(u8, out, "\"form\":{\"user\":\"ann\",\"password\":\"[redacted]\"}") != null);
     try std.testing.expect(std.mem.indexOf(u8, out, "\\\"quoted\\\"") != null);
     try std.testing.expect(std.mem.indexOf(u8, out, "hidden") == null);
     try std.testing.expect(std.mem.indexOf(u8, out, "\"msg\":\"shown\"") != null);
-    try std.testing.expectEqual(@as(usize, 2), std.mem.count(u8, out, "\n"));
+    try std.testing.expectEqual(@as(usize, 3), std.mem.count(u8, out, "\n"));
 }

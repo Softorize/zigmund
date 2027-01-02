@@ -73,7 +73,7 @@ const Span = struct {
     }
 };
 
-var active: ?*Exporter = null;
+var active: std.atomic.Value(?*Exporter) = .init(null);
 
 pub const Exporter = struct {
     allocator: std.mem.Allocator,
@@ -107,8 +107,9 @@ pub const Exporter = struct {
     /// Route the app's server spans to this exporter and start the flusher.
     /// One exporter per process.
     pub fn install(self: *Exporter, app: *App) !void {
-        if (active != null and active != self) return error.ExporterAlreadyInstalled;
-        active = self;
+        if (active.cmpxchgStrong(null, self, .acq_rel, .acquire)) |existing| {
+            if (existing != self) return error.ExporterAlreadyInstalled;
+        }
         app.setTraceSink(traceSink);
         if (self.options.background and self.thread == null) {
             self.thread = try std.Thread.spawn(.{}, flushLoop, .{self});
@@ -117,13 +118,16 @@ pub const Exporter = struct {
 
     /// Stop the flusher, export what is queued, and free everything.
     pub fn deinit(self: *Exporter) void {
+        // Detach first so no new spans are recorded into a dying exporter.
+        // (Stop serving before deinit: a request already inside the sink may
+        // still be running.)
+        _ = active.cmpxchgStrong(self, null, .acq_rel, .acquire);
         self.mutex.lock();
         self.stopping = true;
         self.cond.signal();
         self.mutex.unlock();
         if (self.thread) |t| t.join();
         self.flush() catch {};
-        if (active == self) active = null;
         self.queue.deinit(self.allocator);
         self.client.deinit();
         self.allocator.free(self.url);
@@ -226,7 +230,7 @@ pub const Exporter = struct {
 
 fn traceSink(event: App.TraceEvent, allocator: std.mem.Allocator) !void {
     _ = allocator;
-    if (active) |exp| exp.record(event);
+    if (active.load(.acquire)) |exp| exp.record(event);
 }
 
 fn writeStringAttr(w: anytype, first: *bool, key: []const u8, value: []const u8) !void {

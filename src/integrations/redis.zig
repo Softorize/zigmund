@@ -152,11 +152,10 @@ pub const Client = struct {
         return c;
     }
 
-    fn acquire(self: *Client) CommandError!*Conn {
+    fn takePooled(self: *Client) ?*Conn {
         self.mutex.lock();
-        const pooled = self.idle.pop();
-        self.mutex.unlock();
-        return pooled orelse self.dial();
+        defer self.mutex.unlock();
+        return self.idle.pop();
     }
 
     fn release(self: *Client, c: *Conn, healthy: bool) void {
@@ -180,7 +179,18 @@ pub const Client = struct {
 
     /// Send several commands in one round trip.
     pub fn pipeline(self: *Client, arena: std.mem.Allocator, commands: []const []const []const u8) CommandError![]Reply {
-        const c = try self.acquire();
+        // A pooled connection may have been closed by the server, a load
+        // balancer or NAT while idle; if it fails, retry once on a fresh dial.
+        if (self.takePooled()) |c| {
+            if (self.pipelineOn(c, arena, commands)) |replies| return replies else |err| switch (err) {
+                error.ConnectionFailed => {},
+                else => return err,
+            }
+        }
+        return self.pipelineOn(try self.dial(), arena, commands);
+    }
+
+    fn pipelineOn(self: *Client, c: *Conn, arena: std.mem.Allocator, commands: []const []const []const u8) CommandError![]Reply {
         var healthy = false;
         defer self.release(c, healthy);
         const out = try arena.alloc(Reply, commands.len);
@@ -319,16 +329,24 @@ pub const RedisStore = struct {
         const k = try self.fullKey(a, key);
         var ttl_buf: [12]u8 = undefined;
         const ttl = std.fmt.bufPrint(&ttl_buf, "{d}", .{window_seconds}) catch unreachable;
-        // SET NX EX starts the window once; INCR counts; TTL reports the reset.
-        const replies = try self.run(a, &.{
-            &.{ "SET", k, "0", "EX", ttl, "NX" },
-            &.{ "INCR", k },
-            &.{ "TTL", k },
-        });
-        if (replies[1] != .integer) return error.StoreUnavailable;
-        const remaining: i64 = if (replies[2] == .integer and replies[2].integer >= 0) replies[2].integer else window_seconds;
-        return .{ .count = @intCast(@max(replies[1].integer, 0)), .reset_in_seconds = remaining };
+        // Atomic: INCR, and set the expiry when the key is new or has lost
+        // its TTL, so a counter can never outlive its window.
+        const replies = try self.run(a, &.{&.{ "EVAL", incr_window_script, "1", k, ttl }});
+        const arr = switch (replies[0]) {
+            .array => |maybe| maybe orelse return error.StoreUnavailable,
+            else => return error.StoreUnavailable,
+        };
+        if (arr.len != 2 or arr[0] != .integer or arr[1] != .integer) return error.StoreUnavailable;
+        const remaining: i64 = if (arr[1].integer >= 0) arr[1].integer else window_seconds;
+        return .{ .count = @intCast(@max(arr[0].integer, 0)), .reset_in_seconds = remaining };
     }
+
+    const incr_window_script =
+        \\local c = redis.call('INCR', KEYS[1])
+        \\local t = redis.call('TTL', KEYS[1])
+        \\if c == 1 or t < 0 then redis.call('EXPIRE', KEYS[1], ARGV[1]); t = tonumber(ARGV[1]) end
+        \\return {c, t}
+    ;
 
     fn get(ptr: *anyopaque, allocator: std.mem.Allocator, key: []const u8) kv.Error!?[]u8 {
         const self = self_(ptr);
