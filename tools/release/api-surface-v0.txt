@@ -91,6 +91,7 @@ ResponseModelAlias
 ResponseSpec
 RouteOptions
 Router
+Scheduler
 Scope
 Security
 SecurityHeadersConfig
@@ -178,6 +179,7 @@ rateLimitMw
 redis
 renderJinjaString
 runtime
+scheduler
 schema
 security
 securityHeadersMw

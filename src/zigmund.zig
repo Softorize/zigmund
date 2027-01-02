@@ -165,6 +165,8 @@ pub const kv_store = @import("integrations/kv_store.zig");
 pub const KvStore = kv_store.KvStore;
 pub const MemoryStore = kv_store.MemoryStore;
 pub const redis = @import("integrations/redis.zig");
+pub const scheduler = @import("integrations/scheduler.zig");
+pub const Scheduler = scheduler.Scheduler;
 pub const OAuth2PasswordBearer = security.OAuth2PasswordBearer;
 pub const OAuth2ClientCredentialsBearer = security.OAuth2ClientCredentialsBearer;
 pub const OAuth2ImplicitBearer = security.OAuth2ImplicitBearer;
@@ -218,6 +220,7 @@ test {
     _ = @import("middleware/security_headers.zig");
     _ = @import("middleware/idempotency.zig");
     _ = @import("cli/runner.zig");
+    _ = @import("cli/scaffold.zig");
     // Pull in the unit tests of every source file.
     _ = @import("core/app.zig");
     _ = @import("core/auth_response.zig");
@@ -284,6 +287,7 @@ test {
     _ = @import("core/info.zig");
     _ = @import("integrations/kv_store.zig");
     _ = @import("integrations/redis.zig");
+    _ = @import("integrations/scheduler.zig");
     _ = @import("security/password.zig");
     _ = @import("template/ast.zig");
     _ = @import("template/filters.zig");

@@ -11,6 +11,7 @@
 //! Commands: `serve` (default), `dev`, `routes [--json]`,
 //! `openapi [--out F] [--diff F]`, `cloud`, `sbom`.
 const std = @import("std");
+const scaffold = @import("scaffold.zig");
 const zigmund = @import("../zigmund.zig");
 const zio = zigmund.runtime.io;
 const builtin = @import("builtin");
@@ -25,6 +26,11 @@ pub fn run(init: std.process.Init, app: *zigmund.App) !void {
 
     _ = args.next();
     const command = args.next() orelse "serve";
+
+    if (std.mem.eql(u8, command, "new")) {
+        try runNew(allocator, &args);
+        return;
+    }
 
     if (std.mem.eql(u8, command, "dev")) {
         try runDevMode(allocator, &args);
@@ -882,12 +888,46 @@ fn cloudAppSlug(allocator: std.mem.Allocator, title: []const u8) ![]u8 {
     return out.toOwnedSlice(allocator);
 }
 
+fn runNew(allocator: std.mem.Allocator, args: anytype) !void {
+    var opts: scaffold.Options = .{ .name = "" };
+    while (args.next()) |arg| {
+        if (std.mem.eql(u8, arg, "--dir")) {
+            opts.dir = args.next() orelse return error.MissingFlagValue;
+        } else if (std.mem.eql(u8, arg, "--zigmund-path")) {
+            opts.zigmund_path = args.next() orelse return error.MissingFlagValue;
+        } else if (opts.name.len == 0) {
+            opts.name = arg;
+        } else return error.UnknownFlag;
+    }
+    if (!scaffold.isValidName(opts.name)) {
+        try writeStdout("usage: zigmund new <name> [--dir <path>] [--zigmund-path <path>]\n  <name>: lowercase letters, digits and _ (a Zig identifier)\n");
+        return error.InvalidProjectName;
+    }
+    const root = try scaffold.generate(allocator, opts);
+    if (opts.zigmund_path == null) {
+        // Add the dependency with its content hash.
+        var child = std.process.spawn(zio.get(), .{
+            .argv = &.{ "zig", "fetch", "--save=zigmund", opts.zigmund_url },
+            .cwd = .{ .path = root },
+            .stdin = .ignore,
+        }) catch {
+            try writeStdout("note: could not run `zig fetch`; add the dependency with: zig fetch --save=zigmund " ++ "git+https://github.com/Softorize/zigmund\n");
+            return;
+        };
+        _ = child.wait(zio.get()) catch {};
+    }
+    const msg = try allocator.print("created {s}/\n  cd {s} && zig build test && zig build run -- serve --port 8000\n", .{ root, root });
+    defer allocator.free(msg);
+    try writeStdout(msg);
+}
+
 fn usage() !void {
     try writeStdout(
         "Usage: zigmund <command> [options]\n" ++
             "Commands:\n" ++
             "  serve [--host <host>] [--port <port>] [--workers <n>] [--recv-buffer-bytes <n>] [--send-buffer-bytes <n>] [--reuse-address|--no-reuse-address] [--max-body-bytes <n>] [--max-header-bytes <n>] [--max-query-bytes <n>] [--max-connections <n>] [--overload-retry-after-seconds <n>|--no-overload-retry-after] [--idle-timeout-ms <n>] [--accept-poll-ms <n>] [--header-timeout-ms <n>] [--body-timeout-ms <n>] [--write-timeout-ms <n>] [--shutdown-grace-ms <n>] [--trusted-proxy-headers|--no-trusted-proxy-headers] [--trusted-proxy-forwarded-header|--no-trusted-proxy-forwarded-header] [--trusted-proxy-x-forwarded-headers|--no-trusted-proxy-x-forwarded-headers] [--trusted-proxy-cidrs <cidr[,cidr...]>] [--tls-cert <pem>] [--tls-key <pem>]\n" ++
             "  dev   [--watch-ms <n>] [--host <host>] [--port <port>] [--workers <n>] [--recv-buffer-bytes <n>] [--send-buffer-bytes <n>] [--reuse-address|--no-reuse-address] [--max-body-bytes <n>] [--max-header-bytes <n>] [--max-query-bytes <n>] [--max-connections <n>] [--overload-retry-after-seconds <n>|--no-overload-retry-after] [--idle-timeout-ms <n>] [--accept-poll-ms <n>] [--header-timeout-ms <n>] [--body-timeout-ms <n>] [--write-timeout-ms <n>] [--shutdown-grace-ms <n>] [--trusted-proxy-headers|--no-trusted-proxy-headers] [--trusted-proxy-forwarded-header|--no-trusted-proxy-forwarded-header] [--trusted-proxy-x-forwarded-headers|--no-trusted-proxy-x-forwarded-headers] [--trusted-proxy-cidrs <cidr[,cidr...]>] [--tls-cert <pem>] [--tls-key <pem>]\n" ++
+            "  new <name> [--dir <path>] [--zigmund-path <path>]\n" ++
             "  routes [--json]\n" ++
             "  openapi [--deterministic] [--json-schema-dialect <uri>|--no-json-schema-dialect] [--out <path>] [--diff <path>] [--diff-semantic]\n" ++
             "  cloud [--provider <generic|docker|flyio>] [--out <path>] [--emit-dir <dir>] [--image <tag>] [--execute] [--dry-run]\n" ++
