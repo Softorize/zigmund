@@ -120,3 +120,58 @@ test "redis AUTH failure is reported" {
     try std.testing.expect(!redis.ping());
     try std.testing.expectError(error.StoreUnavailable, redis.store().put("k", "v", 10));
 }
+
+var charge_count: std.atomic.Value(u32) = .init(0);
+
+fn chargeHandler(req: *zigmund.Request, allocator: std.mem.Allocator) !zigmund.Response {
+    _ = req;
+    const n = charge_count.fetchAdd(1, .monotonic) + 1;
+    var res = try zigmund.Response.json(allocator, .{ .charge = n });
+    res = res.withStatus(.created);
+    try res.setHeader(allocator, "location", "/charges/1");
+    return res;
+}
+
+test "idempotency keys are shared across replicas through redis" {
+    var server = try RedisServer.start();
+    defer server.stop();
+    charge_count.store(0, .monotonic);
+
+    var redis = try zigmund.redis.RedisStore.init(std.heap.smp_allocator, .{ .port = server.port, .password = password, .key_prefix = "zigmund-idem-test:" });
+    defer redis.deinit();
+
+    var replicas: [2]zigmund.App = undefined;
+    for (&replicas) |*app| {
+        app.* = try zigmund.App.init(std.testing.allocator, .{ .title = "replica", .version = "1" });
+        try app.post("/charges", chargeHandler, .{});
+        try app.addMiddleware(zigmund.idempotencyMw(std.testing.allocator, .{ .store = redis.store() }));
+    }
+    defer for (&replicas) |*app| app.deinit();
+
+    var key_buf: [40]u8 = undefined;
+    const key = try std.fmt.bufPrint(&key_buf, "pay-{d}", .{zio.milliTimestamp()});
+    const headers = [_]std.http.Header{
+        .{ .name = "idempotency-key", .value = key },
+        .{ .name = "content-type", .value = "application/json" },
+    };
+
+    var c0 = zigmund.TestClient.init(std.testing.allocator, &replicas[0]);
+    var first = try c0.requestWithHeaders(.POST, "/charges", "{\"amount\":100}", &headers);
+    defer first.deinit(std.testing.allocator);
+    try std.testing.expectEqual(std.http.Status.created, first.status);
+
+    // The retry lands on the other replica and is replayed, not re-run.
+    var c1 = zigmund.TestClient.init(std.testing.allocator, &replicas[1]);
+    var retry = try c1.requestWithHeaders(.POST, "/charges", "{\"amount\":100}", &headers);
+    defer retry.deinit(std.testing.allocator);
+    try std.testing.expectEqual(std.http.Status.created, retry.status);
+    try std.testing.expectEqualStrings("true", retry.header("idempotent-replayed").?);
+    try std.testing.expectEqualStrings("/charges/1", retry.header("location").?);
+    try std.testing.expectEqualStrings(first.body, retry.body);
+    try std.testing.expectEqual(@as(u32, 1), charge_count.load(.monotonic));
+
+    // Same key, different payload: 422 on either replica.
+    var mismatch = try c1.requestWithHeaders(.POST, "/charges", "{\"amount\":999}", &headers);
+    defer mismatch.deinit(std.testing.allocator);
+    try std.testing.expectEqual(std.http.Status.unprocessable_entity, mismatch.status);
+}

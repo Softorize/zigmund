@@ -10,11 +10,17 @@
 //!
 //! Keys are scoped by method + path + optional client identity, expire after
 //! `ttl_seconds`, and the store is bounded by `max_entries`.
+//!
+//! With `.store` (e.g. `zigmund.redis.RedisStore.store()`), keys are shared
+//! by every replica: a retry routed to another instance is still replayed.
+//! If the store is unreachable requests fail with 503 (`fail_open = false`),
+//! since running a payment twice is worse than asking the client to retry.
 const std = @import("std");
 const zio = @import("../runtime/io.zig");
 const App = @import("../core/app.zig").App;
 const Request = @import("../http/request.zig").Request;
 const Response = @import("../http/response.zig").Response;
+const kv_store = @import("../integrations/kv_store.zig");
 
 pub const IdempotencyOptions = struct {
     header_name: []const u8 = "idempotency-key",
@@ -29,6 +35,11 @@ pub const IdempotencyOptions = struct {
     in_progress_lease_seconds: i64 = 60,
     /// Scope keys per caller, e.g. by API key or user id. Defaults to none.
     scope_func: ?*const fn (*Request) []const u8 = null,
+    /// Shared store for multi-replica deployments. Null keeps keys in process.
+    store: ?kv_store.KvStore = null,
+    /// When the shared store fails: false (default) answers 503, true lets
+    /// the request through without idempotency protection.
+    fail_open: bool = false,
 };
 
 const StoredHeader = struct { name: []u8, value: []u8 };
@@ -139,6 +150,8 @@ fn requestHookWithContext(req: *Request, allocator: std.mem.Allocator, context: 
     const fingerprint = fingerprintOf(req);
     const now = zio.timestamp();
 
+    if (state.options.store) |store| return sharedRequest(state, store, req, allocator, scoped, fingerprint);
+
     state.mutex.lock();
     defer state.mutex.unlock();
 
@@ -185,6 +198,7 @@ fn responseHookWithContext(req: *Request, response: *Response, allocator: std.me
     _ = allocator;
     const state: *State = @ptrCast(@alignCast(context orelse return));
     const scoped = req.dependency("_idempotency_key") orelse return;
+    if (state.options.store) |store| return sharedResponse(state, store, req, response, scoped);
 
     state.mutex.lock();
     defer state.mutex.unlock();
@@ -235,6 +249,134 @@ fn responseHookWithContext(req: *Request, response: *Response, allocator: std.me
     entry.headers = stored_headers;
     entry.status = response.status;
     entry.in_progress = false;
+}
+
+// ---- shared-store mode ------------------------------------------------------
+
+const SharedRecord = struct {
+    /// "p" = in progress, "c" = complete.
+    s: []const u8,
+    f: u64,
+    st: u16 = 0,
+    ct: []const u8 = "",
+    h: []const [2][]const u8 = &.{},
+    /// Base64 body.
+    b: []const u8 = "",
+};
+
+fn isRetryableStatus(status: std.http.Status) bool {
+    return switch (status) {
+        .request_timeout, .conflict, .too_many_requests => true,
+        else => @backingInt(status) >= 500,
+    };
+}
+
+/// Store key: a hash of the scoped key (which holds NULs and user input).
+fn sharedKey(buf: *[70]u8, scoped: []const u8) []const u8 {
+    var digest: [32]u8 = undefined;
+    std.crypto.hash.sha2.Sha256.hash(scoped, &digest, .{});
+    const hex = std.fmt.bytesToHex(digest, .lower);
+    return std.fmt.bufPrint(buf, "idem:{s}", .{&hex}) catch unreachable;
+}
+
+fn storeFailed(state: *State, req: *Request, err: anyerror) bool {
+    std.log.warn("idempotency store unavailable: {s}", .{@errorName(err)});
+    if (state.options.fail_open) return false;
+    problem(req, .service_unavailable, "{\"detail\":\"Idempotency store unavailable, retry later\"}");
+    return true;
+}
+
+fn sharedRequest(state: *State, store: kv_store.KvStore, req: *Request, allocator: std.mem.Allocator, scoped: []const u8, fingerprint: u64) !void {
+    var key_buf: [70]u8 = undefined;
+    const key = sharedKey(&key_buf, scoped);
+    const lease: u32 = @intCast(std.math.clamp(state.options.in_progress_lease_seconds, 1, std.math.maxInt(u32)));
+    var pending_buf: [64]u8 = undefined;
+    const pending = std.fmt.bufPrint(&pending_buf, "{{\"s\":\"p\",\"f\":{d}}}", .{fingerprint}) catch unreachable;
+
+    var attempts: u8 = 0;
+    while (attempts < 2) : (attempts += 1) {
+        const claimed = store.putIfAbsent(key, pending, lease) catch |err| {
+            if (!storeFailed(state, req, err)) return;
+            return;
+        };
+        if (claimed) {
+            try req.setDependencyValue("_idempotency_key", key);
+            return;
+        }
+        const raw = store.get(allocator, key) catch |err| {
+            if (!storeFailed(state, req, err)) return;
+            return;
+        } orelse continue; // expired between the two calls: try to claim again
+        defer allocator.free(raw);
+
+        var arena = std.heap.ArenaAllocator.init(allocator);
+        defer arena.deinit();
+        const record = std.json.parseFromSliceLeaky(SharedRecord, arena.allocator(), raw, .{ .ignore_unknown_fields = true }) catch {
+            problem(req, .conflict, "{\"detail\":\"A request with this Idempotency-Key is still being processed\"}");
+            return;
+        };
+        if (record.f != fingerprint) {
+            problem(req, .unprocessable_entity, "{\"detail\":\"Idempotency-Key was already used with a different request payload\"}");
+            return;
+        }
+        if (!std.mem.eql(u8, record.s, "c")) {
+            problem(req, .conflict, "{\"detail\":\"A request with this Idempotency-Key is still being processed\"}");
+            return;
+        }
+        const status: std.http.Status = @fromBackingInt(@as(u10, @intCast(@min(record.st, 999))));
+        var response: Response = .{ .status = status };
+        errdefer response.deinit(allocator);
+        const decoder = std.base64.standard.Decoder;
+        const body = try allocator.alloc(u8, decoder.calcSizeForSlice(record.b) catch 0);
+        response.body = body;
+        response.owned_body = body;
+        decoder.decode(body, record.b) catch {};
+        const content_type = try allocator.dupe(u8, record.ct);
+        response.content_type = content_type;
+        response.owned_content_type = content_type;
+        for (record.h) |pair| try response.setHeader(allocator, pair[0], pair[1]);
+        try response.setHeader(allocator, "idempotent-replayed", "true");
+        req.respondEarly(response);
+        return;
+    }
+    problem(req, .conflict, "{\"detail\":\"A request with this Idempotency-Key is still being processed\"}");
+}
+
+fn sharedResponse(state: *State, store: kv_store.KvStore, req: *Request, response: *Response, key: []const u8) !void {
+    // Deadline 504: side effects may have happened; the lease keeps the key locked.
+    if (req.deadline_exceeded) return;
+    const storable = req.handler_ran and !isRetryableStatus(response.status) and
+        response.stream == null and response.body.len <= state.options.max_body_bytes;
+    if (!storable) {
+        store.delete(key) catch |err| std.log.warn("idempotency store delete failed: {s}", .{@errorName(err)});
+        return;
+    }
+
+    var arena = std.heap.ArenaAllocator.init(state.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var headers: std.ArrayList([2][]const u8) = .empty;
+    for (response.headers.items) |h| {
+        if (isReplayableHeader(h.name)) try headers.append(a, .{ h.name, h.value });
+    }
+    const encoder = std.base64.standard.Encoder;
+    const body64 = try a.alloc(u8, encoder.calcSize(response.body.len));
+    _ = encoder.encode(body64, response.body);
+    var f: u64 = 0;
+    if (store.get(a, key) catch null) |raw| {
+        if (std.json.parseFromSliceLeaky(SharedRecord, a, raw, .{ .ignore_unknown_fields = true })) |pending| f = pending.f else |_| {}
+    }
+    const record: SharedRecord = .{
+        .s = "c",
+        .f = f,
+        .st = @backingInt(response.status),
+        .ct = response.content_type,
+        .h = headers.items,
+        .b = body64,
+    };
+    const json = try a.print("{f}", .{std.json.fmt(record, .{})});
+    const ttl: u32 = @intCast(std.math.clamp(state.options.ttl_seconds, 1, std.math.maxInt(u32)));
+    store.put(key, json, ttl) catch |err| std.log.warn("idempotency store write failed: {s}", .{@errorName(err)});
 }
 
 fn deinitContext(context: ?*anyopaque, allocator: std.mem.Allocator) void {
