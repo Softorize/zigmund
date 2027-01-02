@@ -18,6 +18,7 @@
 //! applies; optionals become null; anything else is an error naming the
 //! variable. Strings are allocated in `arena`.
 const std = @import("std");
+const reflect = @import("../core/reflect.zig");
 const builtin = @import("builtin");
 const zio = @import("../runtime/io.zig");
 
@@ -59,11 +60,11 @@ pub fn loadConfig(comptime T: type, arena: std.mem.Allocator, options: LoadOptio
 
 fn loadStruct(comptime T: type, arena: std.mem.Allocator, options: LoadOptions, prefix: []const u8) LoadError!T {
     var out: T = undefined;
-    inline for (@typeInfo(T).@"struct".fields) |field| {
+    inline for (reflect.fields(T)) |field| {
         const var_name = try envName(arena, prefix, field.name);
         const FieldType = field.type;
         if (comptime isNestedStruct(FieldType)) {
-            const nested_prefix = try std.fmt.allocPrint(arena, "{s}_", .{var_name});
+            const nested_prefix = try arena.print("{s}_", .{var_name});
             @field(out, field.name) = try loadStruct(FieldType, arena, options, nested_prefix);
         } else if (try lookup(arena, options, var_name)) |raw| {
             @field(out, field.name) = parseValue(FieldType, arena, raw) catch {
@@ -96,14 +97,14 @@ fn envName(arena: std.mem.Allocator, prefix: []const u8, field_name: []const u8)
 fn envGet(arena: std.mem.Allocator, options: LoadOptions, name: []const u8) !?[]const u8 {
     if (options.env_map) |map| return map.get(name);
     if (!builtin.link_libc) return null;
-    const name_z = try arena.dupeZ(u8, name);
+    const name_z = try arena.dupeSentinel(u8, name, 0);
     const raw = std.c.getenv(name_z.ptr) orelse return null;
     return try arena.dupe(u8, std.mem.span(raw));
 }
 
 fn lookup(arena: std.mem.Allocator, options: LoadOptions, name: []const u8) LoadError!?[]const u8 {
     if (try envGet(arena, options, name)) |value| return value;
-    const file_var = try std.fmt.allocPrint(arena, "{s}_FILE", .{name});
+    const file_var = try arena.print("{s}_FILE", .{name});
     const path = (try envGet(arena, options, file_var)) orelse return null;
     const contents = zio.readFileAlloc(arena, path, options.max_file_bytes) catch {
         if (options.diagnostics) |d| d.set(file_var);

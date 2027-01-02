@@ -1,4 +1,5 @@
 const std = @import("std");
+const reflect = @import("reflect.zig");
 
 pub const DocsTheme = enum {
     light,
@@ -172,9 +173,9 @@ fn jsonSchemaLiteralDepth(comptime T: type, comptime depth: usize) []const u8 {
         .bool => "{\"type\":\"boolean\"}",
         .int => |info| std.fmt.comptimePrint("{{\"type\":\"integer\",\"format\":\"{s}\"}}", .{if (info.bits <= 32) "int32" else "int64"}),
         .float => |info| std.fmt.comptimePrint("{{\"type\":\"number\",\"format\":\"{s}\"}}", .{if (info.bits <= 32) "float" else "double"}),
-        .@"enum" => |info| blk: {
+        .@"enum" => blk: {
             var out: []const u8 = "{\"type\":\"string\",\"enum\":[";
-            for (info.fields, 0..) |field, idx| {
+            for (reflect.enumFields(T), 0..) |field, idx| {
                 out = out ++ (if (idx == 0) "" else ",") ++ jsonName(field.name);
             }
             break :blk out ++ "]}";
@@ -188,7 +189,7 @@ fn jsonSchemaLiteralDepth(comptime T: type, comptime depth: usize) []const u8 {
             if (info.is_tuple) break :blk "{\"type\":\"array\"}";
             var props: []const u8 = "";
             var required: []const u8 = "";
-            for (info.fields, 0..) |field, idx| {
+            for (reflect.fields(T), 0..) |field, idx| {
                 props = props ++ (if (idx == 0) "" else ",") ++ jsonName(field.name) ++ ":" ++ jsonSchemaLiteralDepth(field.type, depth + 1);
                 if (field.default_value_ptr == null and @typeInfo(field.type) != .optional) {
                     required = required ++ (if (required.len == 0) "" else ",") ++ jsonName(field.name);
@@ -613,7 +614,7 @@ fn deriveOpenApiSchema(comptime T: type) OpenApiSchema {
 
 fn deriveSchemaFields(comptime T: type) []const OpenApiSchemaField {
     if (@typeInfo(T) != .@"struct") return &.{};
-    const field_count = @typeInfo(T).@"struct".fields.len;
+    const field_count = reflect.fields(T).len;
     if (field_count == 0) return &.{};
 
     const Holder = struct {
@@ -685,7 +686,7 @@ fn countResponseModelFieldRules(comptime T: type, comptime prefix: []const u8) u
     const Base = stripOptionalType(T);
     if (@typeInfo(Base) != .@"struct") return 0;
 
-    const fields = @typeInfo(Base).@"struct".fields;
+    const fields = reflect.fields(Base);
     var count: usize = 0;
     inline for (fields) |field| {
         const path = joinResponseModelPath(prefix, field.name);
@@ -712,7 +713,7 @@ fn fillResponseModelFieldRules(
     const Base = stripOptionalType(T);
     if (@typeInfo(Base) != .@"struct") return;
 
-    const fields = @typeInfo(Base).@"struct".fields;
+    const fields = reflect.fields(Base);
     inline for (fields) |field| {
         const path = joinResponseModelPath(prefix, field.name);
         out[idx.*] = .{
@@ -787,8 +788,8 @@ fn responseModelDefaultFromValue(comptime T: type, value: T) ResponseModelDefaul
     };
 }
 
-fn buildSchemaFields(comptime T: type) [@typeInfo(T).@"struct".fields.len]OpenApiSchemaField {
-    const fields = @typeInfo(T).@"struct".fields;
+fn buildSchemaFields(comptime T: type) [reflect.fields(T).len]OpenApiSchemaField {
+    const fields = reflect.fields(T);
     var out: [fields.len]OpenApiSchemaField = undefined;
 
     inline for (fields, 0..) |field, idx| {

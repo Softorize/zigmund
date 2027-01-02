@@ -6,7 +6,6 @@ const source_page = "advanced/dataclasses/";
 /// Zig structs are the natural equivalent of Python dataclasses.
 /// They support default values, are used directly as Body parameters
 /// for automatic JSON deserialization, and generate OpenAPI schemas.
-
 const Item = struct {
     name: []const u8,
     description: ?[]const u8 = null,

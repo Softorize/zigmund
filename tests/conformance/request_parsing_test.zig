@@ -18,7 +18,7 @@ test "typed request parsing helpers" {
 
     const next = try req.queryAs(std.Uri, "next");
     var host_buf: [std.Io.net.HostName.max_len]u8 = undefined;
-    try std.testing.expectEqualStrings("example.com", (try next.getHost(&host_buf)).bytes);
+    try std.testing.expectEqualStrings("example.com", (try std.Io.net.HostName.fromUri(next, &host_buf)).bytes);
 
     const ip = try req.queryAs(std.Io.net.Ip4Address, "ip");
     try std.testing.expectEqual(@as(u16, 0), ip.port);

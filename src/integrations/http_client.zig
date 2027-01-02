@@ -49,7 +49,7 @@ pub const ClientResponse = struct {
     }
 
     pub fn isSuccess(self: *const ClientResponse) bool {
-        const code = @intFromEnum(self.status);
+        const code = @backingInt(self.status);
         return code >= 200 and code < 300;
     }
 
@@ -86,7 +86,7 @@ pub const HttpClient = struct {
         opts: SendOptions,
     ) !ClientResponse {
         const url = if (self.options.base_url != null and std.mem.startsWith(u8, path_or_url, "/"))
-            try std.fmt.allocPrint(self.allocator, "{s}{s}", .{ std.mem.trimEnd(u8, self.options.base_url.?, "/"), path_or_url })
+            try self.allocator.print("{s}{s}", .{ std.mem.trimEnd(u8, self.options.base_url.?, "/"), path_or_url })
         else
             try self.allocator.dupe(u8, path_or_url);
         defer self.allocator.free(url);

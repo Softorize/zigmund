@@ -410,7 +410,7 @@ pub fn signHs256JwtToken(
     secret: []const u8,
 ) ![]u8 {
     const header_json = "{\"alg\":\"HS256\",\"typ\":\"JWT\"}";
-    const payload_json = try std.fmt.allocPrint(allocator, "{f}", .{std.json.fmt(claims_payload, .{ .emit_null_optional_fields = false })});
+    const payload_json = try allocator.print("{f}", .{std.json.fmt(claims_payload, .{ .emit_null_optional_fields = false })});
     defer allocator.free(payload_json);
 
     return makeHs256Jwt(allocator, header_json, payload_json, secret);
@@ -768,7 +768,7 @@ fn makeHs256Jwt(
     const payload = try encodeBase64UrlNoPad(allocator, payload_json);
     defer allocator.free(payload);
 
-    const signing_input = try std.fmt.allocPrint(allocator, "{s}.{s}", .{ header, payload });
+    const signing_input = try allocator.print("{s}.{s}", .{ header, payload });
     defer allocator.free(signing_input);
 
     var signature: [HmacSha256.mac_length]u8 = undefined;
@@ -777,7 +777,7 @@ fn makeHs256Jwt(
     const encoded_signature = try encodeBase64UrlNoPad(allocator, &signature);
     defer allocator.free(encoded_signature);
 
-    return std.fmt.allocPrint(allocator, "{s}.{s}.{s}", .{ header, payload, encoded_signature });
+    return allocator.print("{s}.{s}.{s}", .{ header, payload, encoded_signature });
 }
 
 fn encodeBase64UrlNoPad(allocator: std.mem.Allocator, data: []const u8) ![]u8 {
@@ -813,7 +813,7 @@ test "verified hs256 bearer maps invalid auth and missing scopes" {
     );
     defer std.testing.allocator.free(token);
 
-    const auth_header = try std.fmt.allocPrint(std.testing.allocator, "Bearer {s}", .{token});
+    const auth_header = try std.testing.allocator.print("Bearer {s}", .{token});
     defer std.testing.allocator.free(auth_header);
 
     var req = try Request.initSyntheticWithHeaders(std.testing.allocator, .GET, "/", "", &.{

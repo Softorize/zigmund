@@ -106,7 +106,7 @@ pub fn loadSettings(allocator: std.mem.Allocator, specs: []const SettingSpec) Lo
 fn processEnv(allocator: std.mem.Allocator, name: []const u8) ?[]u8 {
     const builtin = @import("builtin");
     if (!builtin.link_libc) return null;
-    const name_z = allocator.dupeZ(u8, name) catch return null;
+    const name_z = allocator.dupeSentinel(u8, name, 0) catch return null;
     defer allocator.free(name_z);
     const raw = std.c.getenv(name_z.ptr) orelse return null;
     return allocator.dupe(u8, std.mem.span(raw)) catch null;

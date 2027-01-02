@@ -8,7 +8,6 @@ const source_page = "advanced/advanced-python-types/";
 /// Zig uses comptime generics and tagged unions natively. This example
 /// shows a comptime-parameterized response wrapper — the Zig equivalent
 /// of Python's Generic[T] type annotations.
-
 fn Envelope(comptime T: type) type {
     return struct {
         data: T,

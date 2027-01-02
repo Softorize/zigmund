@@ -52,7 +52,7 @@ pub const Registry = struct {
     }
 
     fn seriesKey(buf: []u8, method: std.http.Method, path: []const u8, status: std.http.Status) ?[]const u8 {
-        return std.fmt.bufPrint(buf, "{s} {d} {s}", .{ @tagName(method), @intFromEnum(status), path }) catch null;
+        return std.fmt.bufPrint(buf, "{s} {d} {s}", .{ @tagName(method), @backingInt(status), path }) catch null;
     }
 
     pub fn observe(
@@ -159,7 +159,7 @@ pub const Registry = struct {
 fn writeLabels(writer: anytype, name: []const u8, entry: Registry.Entry) !void {
     try writer.print("{s}{{method=\"{s}\",path=\"", .{ name, @tagName(entry.method) });
     try writeEscapedLabelValue(writer, entry.path);
-    try writer.print("\",status=\"{d}\"", .{@intFromEnum(entry.status)});
+    try writer.print("\",status=\"{d}\"", .{@backingInt(entry.status)});
 }
 
 fn writeMetricSample(writer: anytype, name: []const u8, entry: Registry.Entry, value: anytype) !void {
@@ -169,7 +169,7 @@ fn writeMetricSample(writer: anytype, name: []const u8, entry: Registry.Entry, v
     });
     try writeEscapedLabelValue(writer, entry.path);
     try writer.print("\",status=\"{d}\"}} {d}\n", .{
-        @intFromEnum(entry.status),
+        @backingInt(entry.status),
         value,
     });
 }

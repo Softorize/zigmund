@@ -15,8 +15,6 @@ fn serveThread(ctx: *ServeThreadCtx) void {
     };
 }
 
-
-
 fn parseStatusCode(response: []const u8) ?u16 {
     const line_end = std.mem.indexOf(u8, response, "\r\n") orelse return null;
     const line = response[0..line_end];

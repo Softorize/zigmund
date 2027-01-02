@@ -46,9 +46,6 @@ fn serveThread(ctx: *ServeThreadCtx) void {
     };
 }
 
-
-
-
 fn wsAuthDependency(req: *zigmund.Request, allocator: std.mem.Allocator) !?[]const u8 {
     _ = allocator;
 

@@ -87,7 +87,7 @@ fn deinitContext(context: ?*anyopaque, allocator: std.mem.Allocator) void {
 pub fn middleware(allocator: std.mem.Allocator, config: SecurityHeadersConfig) App.Middleware {
     const state = allocator.create(State) catch @panic("failed to initialize security headers middleware");
     const hsts_value: ?[]u8 = if (config.hsts) |h|
-        std.fmt.allocPrint(allocator, "max-age={d}{s}{s}", .{
+        allocator.print("max-age={d}{s}{s}", .{
             h.max_age_seconds,
             if (h.include_subdomains) "; includeSubDomains" else "",
             if (h.preload) "; preload" else "",

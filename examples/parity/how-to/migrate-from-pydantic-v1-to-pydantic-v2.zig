@@ -8,7 +8,6 @@ const source_page = "how-to/migrate-from-pydantic-v1-to-pydantic-v2/";
 /// native type system serves this role: structs define models with
 /// compile-time type checking, and the framework handles JSON
 /// serialization/deserialization automatically.
-
 const UserModel = struct {
     id: u32,
     name: []const u8,

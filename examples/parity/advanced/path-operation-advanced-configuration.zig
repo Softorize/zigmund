@@ -9,7 +9,6 @@ const source_page = "advanced/path-operation-advanced-configuration/";
 /// - operation_id: custom OpenAPI operation identifier
 /// - response_model: typed response schema generation
 /// - status_code: custom default status code
-
 const ItemResponse = struct {
     name: []const u8,
     price: f64,

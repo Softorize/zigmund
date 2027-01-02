@@ -2,10 +2,7 @@ const std = @import("std");
 const builtin = @import("builtin");
 const config = @import("config.zig");
 
-const c = if (builtin.link_libc) @cImport({
-    @cInclude("openssl/ssl.h");
-    @cInclude("openssl/err.h");
-}) else struct {};
+const c = if (builtin.link_libc) @import("c") else struct {};
 
 pub const InitError = error{
     TlsUnsupported,
@@ -58,9 +55,9 @@ pub const Context = if (builtin.link_libc) struct {
         try configureCiphersuites(ssl_ctx, tls_cfg);
         try configureClientAuth(ssl_ctx, tls_cfg);
 
-        const cert_z = try std.heap.c_allocator.dupeZ(u8, tls_cfg.cert_pem_path);
+        const cert_z = try std.heap.c_allocator.dupeSentinel(u8, tls_cfg.cert_pem_path, 0);
         defer std.heap.c_allocator.free(cert_z);
-        const key_z = try std.heap.c_allocator.dupeZ(u8, tls_cfg.key_pem_path);
+        const key_z = try std.heap.c_allocator.dupeSentinel(u8, tls_cfg.key_pem_path, 0);
         defer std.heap.c_allocator.free(key_z);
 
         if (c.SSL_CTX_use_certificate_chain_file(ssl_ctx, cert_z.ptr) != 1 and
@@ -154,7 +151,7 @@ fn configureProtocolVersions(ssl_ctx: *c.SSL_CTX, tls_cfg: config.TlsConfig) Ini
 
 fn configureCipherList(ssl_ctx: *c.SSL_CTX, tls_cfg: config.TlsConfig) InitError!void {
     const cipher_list = tls_cfg.cipher_list orelse return;
-    const cipher_list_z = try std.heap.c_allocator.dupeZ(u8, cipher_list);
+    const cipher_list_z = try std.heap.c_allocator.dupeSentinel(u8, cipher_list, 0);
     defer std.heap.c_allocator.free(cipher_list_z);
 
     if (c.SSL_CTX_set_cipher_list(ssl_ctx, cipher_list_z.ptr) != 1) {
@@ -164,7 +161,7 @@ fn configureCipherList(ssl_ctx: *c.SSL_CTX, tls_cfg: config.TlsConfig) InitError
 
 fn configureCiphersuites(ssl_ctx: *c.SSL_CTX, tls_cfg: config.TlsConfig) InitError!void {
     const suites = tls_cfg.ciphersuites orelse return;
-    const suites_z = try std.heap.c_allocator.dupeZ(u8, suites);
+    const suites_z = try std.heap.c_allocator.dupeSentinel(u8, suites, 0);
     defer std.heap.c_allocator.free(suites_z);
     if (c.SSL_CTX_set_ciphersuites(ssl_ctx, suites_z.ptr) != 1) return error.TlsCipherListInvalid;
 }
@@ -176,7 +173,7 @@ fn configureClientAuth(ssl_ctx: *c.SSL_CTX, tls_cfg: config.TlsConfig) InitError
     }
 
     const client_ca_path = tls_cfg.client_ca_pem_path orelse return error.TlsClientCaRequired;
-    const client_ca_path_z = try std.heap.c_allocator.dupeZ(u8, client_ca_path);
+    const client_ca_path_z = try std.heap.c_allocator.dupeSentinel(u8, client_ca_path, 0);
     defer std.heap.c_allocator.free(client_ca_path_z);
 
     if (c.SSL_CTX_load_verify_locations(ssl_ctx, client_ca_path_z.ptr, null) != 1) {

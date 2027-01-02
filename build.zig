@@ -1,14 +1,33 @@
 const std = @import("std");
+const Translator = @import("translate_c").Translator;
 
 pub fn build(b: *std.Build) void {
     const target = b.standardTargetOptions(.{});
     const optimize = b.standardOptimizeOption(.{});
     const openssl_prefix = b.option([]const u8, "openssl-prefix", "Custom OpenSSL installation prefix");
 
+    // C bindings (OpenSSL, zlib, POSIX regex). The translated module carries the
+    // libc/system-library links, so packages importing `zigmund` link them too.
+    const translator: Translator = .init(b.dependency("translate_c", .{}), .{
+        .name = "zigmund_c",
+        .c_source_file = b.path("src/c/zigmund_c.h"),
+        .target = target,
+        .optimize = optimize,
+        .link_system_libs = &.{
+            .{ .name = "ssl" },
+            .{ .name = "crypto" },
+            .{ .name = "z" },
+        },
+    });
+    addNativeSearchPaths(b, translator, openssl_prefix);
+
     const zigmund_mod = b.addModule("zigmund", .{
         .root_source_file = b.path("src/zigmund.zig"),
         .target = target,
         .optimize = optimize,
+        .imports = &.{
+            .{ .name = "c", .module = translator.mod },
+        },
     });
 
     const cli_mod = b.createModule(.{
@@ -24,13 +43,12 @@ pub fn build(b: *std.Build) void {
         .name = "zigmund",
         .root_module = cli_mod,
     });
-    applyNativeTlsLinks(exe, openssl_prefix);
     b.installArtifact(exe);
 
     const run_step = b.step("run", "Run Zigmund CLI");
     const run_cmd = b.addRunArtifact(exe);
     run_cmd.step.dependOn(b.getInstallStep());
-    if (b.args) |args| run_cmd.addArgs(args);
+    run_cmd.addPassthruArgs();
     run_step.dependOn(&run_cmd.step);
 
     const sbom_step = b.step("sbom", "Generate CycloneDX SBOM");
@@ -42,12 +60,10 @@ pub fn build(b: *std.Build) void {
     const test_step = b.step("test", "Run library and integration tests");
 
     const lib_tests = b.addTest(.{ .root_module = zigmund_mod });
-    applyNativeTlsLinks(lib_tests, openssl_prefix);
     const run_lib_tests = b.addRunArtifact(lib_tests);
     test_step.dependOn(&run_lib_tests.step);
 
     const cli_tests = b.addTest(.{ .root_module = cli_mod });
-    applyNativeTlsLinks(cli_tests, openssl_prefix);
     const run_cli_tests = b.addRunArtifact(cli_tests);
     test_step.dependOn(&run_cli_tests.step);
 
@@ -145,7 +161,6 @@ pub fn build(b: *std.Build) void {
             },
         });
         const test_exe = b.addTest(.{ .root_module = mod });
-        applyNativeTlsLinks(test_exe, openssl_prefix);
         const run_test_exe = b.addRunArtifact(test_exe);
         test_step.dependOn(&run_test_exe.step);
     }
@@ -170,13 +185,12 @@ pub fn build(b: *std.Build) void {
         const perf_mod = b.createModule(.{
             .root_source_file = b.path(path),
             .target = target,
-            .optimize = .ReleaseFast,
+            .optimize = .fast,
             .imports = &.{
                 .{ .name = "zigmund", .module = zigmund_mod },
             },
         });
         const perf_exe = b.addTest(.{ .root_module = perf_mod });
-        applyNativeTlsLinks(perf_exe, openssl_prefix);
         const run_perf_exe = b.addRunArtifact(perf_exe);
         perf_step.dependOn(&run_perf_exe.step);
     }
@@ -192,13 +206,12 @@ pub fn build(b: *std.Build) void {
         const soak_mod = b.createModule(.{
             .root_source_file = b.path(path),
             .target = target,
-            .optimize = .ReleaseFast,
+            .optimize = .fast,
             .imports = &.{
                 .{ .name = "zigmund", .module = zigmund_mod },
             },
         });
         const soak_exe = b.addTest(.{ .root_module = soak_mod });
-        applyNativeTlsLinks(soak_exe, openssl_prefix);
         const run_soak_exe = b.addRunArtifact(soak_exe);
         soak_step.dependOn(&run_soak_exe.step);
     }
@@ -208,16 +221,11 @@ pub fn build(b: *std.Build) void {
     check_step.dependOn(&lib_tests.step);
 }
 
-fn applyNativeTlsLinks(step: *std.Build.Step.Compile, openssl_prefix: ?[]const u8) void {
-    const b = step.step.owner;
-    const m = step.root_module;
-    m.link_libc = true;
-    m.linkSystemLibrary("ssl", .{});
-    m.linkSystemLibrary("crypto", .{});
-    m.linkSystemLibrary("z", .{});
-
+fn addNativeSearchPaths(b: *std.Build, translator: Translator, openssl_prefix: ?[]const u8) void {
+    const m = translator.mod;
     if (openssl_prefix) |prefix| {
-        m.addIncludePath(.{ .cwd_relative = b.fmt("{s}/include", .{prefix}) });
+        const inc: std.Build.LazyPath = .{ .cwd_relative = b.fmt("{s}/include", .{prefix}) };
+        translator.addSystemIncludePath(inc);
         m.addLibraryPath(.{ .cwd_relative = b.fmt("{s}/lib", .{prefix}) });
         return;
     }
@@ -228,7 +236,7 @@ fn applyNativeTlsLinks(step: *std.Build.Step.Compile, openssl_prefix: ?[]const u
     };
     for (candidates) |prefix| {
         if (pathExists(b, b.fmt("{s}/include", .{prefix}))) {
-            m.addIncludePath(.{ .cwd_relative = b.fmt("{s}/include", .{prefix}) });
+            translator.addSystemIncludePath(.{ .cwd_relative = b.fmt("{s}/include", .{prefix}) });
         }
         if (pathExists(b, b.fmt("{s}/lib", .{prefix}))) {
             m.addLibraryPath(.{ .cwd_relative = b.fmt("{s}/lib", .{prefix}) });

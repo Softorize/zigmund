@@ -6,7 +6,6 @@ const source_page = "advanced/openapi-callbacks/";
 /// Demonstrates OpenAPI callback definitions. Callbacks describe
 /// out-of-band HTTP requests the API will make to a caller-provided URL,
 /// such as webhook-style notifications after an invoice is created.
-
 fn createInvoice(req: *zigmund.Request, allocator: std.mem.Allocator) !zigmund.Response {
     _ = req;
     var response = try zigmund.Response.json(allocator, .{

@@ -6,7 +6,6 @@ const source_page = "how-to/authentication-error-status-code/";
 /// Demonstrates custom authentication error status codes.
 /// When a request fails authentication, the unauthorized handler
 /// returns a 403 Forbidden instead of the default 401 Unauthorized.
-
 fn customUnauthorizedHandler(_: *const zigmund.Request, allocator: std.mem.Allocator) !zigmund.Response {
     return (try zigmund.Response.json(allocator, .{
         .detail = "Access denied: invalid or missing credentials",

@@ -134,7 +134,7 @@ fn graphQlPostHandler(req: *Request, allocator: std.mem.Allocator) !Response {
 
     const variables_json: ?[]const u8 = blk: {
         const vars = root.object.get("variables") orelse break :blk null;
-        const encoded = std.fmt.allocPrint(allocator, "{f}", .{std.json.fmt(vars, .{})}) catch {
+        const encoded = allocator.print("{f}", .{std.json.fmt(vars, .{})}) catch {
             return Response.text("invalid variables").withStatus(.bad_request);
         };
         owned_variables_json = encoded;
@@ -161,8 +161,7 @@ fn graphQlGetHandler(req: *Request, allocator: std.mem.Allocator) !Response {
         return Response.text("query is required").withStatus(.bad_request);
     }
 
-    const page = try std.fmt.allocPrint(
-        allocator,
+    const page = try allocator.print(
         "<!doctype html><html><head><meta charset=\"utf-8\"><title>GraphQL</title></head>" ++
             "<body><h1>GraphQL Playground</h1><p>POST queries to <code>{s}</code>.</p></body></html>",
         .{reg.endpoint},

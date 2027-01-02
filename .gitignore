@@ -5,3 +5,4 @@ tools/parity/parity-summary.json
 dist/release/
 dist/reports/
 tools/perf/latest.json
+zig-pkg/

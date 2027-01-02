@@ -14,7 +14,7 @@ pub fn buildExample(app: *zigmund.App) !void {
 }
 
 pub fn main() !void {
-    var gpa: std.heap.DebugAllocator(.{}) = .init;
+    var gpa: std.heap.SafeAllocator = .init(std.heap.page_allocator, .{});
     defer _ = gpa.deinit();
 
     var app = try zigmund.App.init(gpa.allocator(), .{

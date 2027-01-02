@@ -6,7 +6,6 @@ const source_page = "advanced/testing-websockets/";
 /// Demonstrates WebSocket testing using TestClient.websocketConnect().
 /// The test client creates an in-memory duplex connection that exercises
 /// the full WebSocket handler without a real network socket.
-
 fn echoHandler(conn: *zigmund.runtime.websocket.Connection, _: *zigmund.Request, _: std.mem.Allocator) anyerror!void {
     while (true) {
         const msg = conn.receiveSmall() catch |err| switch (err) {
@@ -40,7 +39,6 @@ fn wsTestInfo(_: *zigmund.Request, allocator: std.mem.Allocator) !zigmund.Respon
 ///   try ws.sendText("hello");
 ///   const reply = try ws.receiveSmall();
 ///   // reply.data == "hello", reply.opcode == .text
-
 pub fn buildExample(app: *zigmund.App) !void {
     try app.get("/advanced/testing-websockets", wsTestInfo, .{
         .summary = "WebSocket testing info endpoint",

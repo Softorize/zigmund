@@ -5,7 +5,6 @@ const source_page = "how-to/";
 
 /// How-to index page: provides a summary of available how-to guides
 /// demonstrating common Zigmund patterns and configurations.
-
 fn howToIndex(allocator: std.mem.Allocator) !zigmund.Response {
     return zigmund.Response.json(allocator, .{
         .page = source_page,

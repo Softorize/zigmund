@@ -1,4 +1,5 @@
 const std = @import("std");
+const reflect = @import("../core/reflect.zig");
 const BackgroundTasks = @import("../core/background.zig").BackgroundTasks;
 const param_alias = @import("../core/param_alias.zig");
 const state_store = @import("../core/state_store.zig");
@@ -468,7 +469,7 @@ pub const Request = struct {
 
     fn jsonFieldPath(self: *Request, parent: []const u8, child: []const u8) ![]const u8 {
         if (parent.len == 0) return child;
-        return std.fmt.allocPrint(self.arena.allocator(), "{s}.{s}", .{ parent, child });
+        return self.arena.allocator().print("{s}.{s}", .{ parent, child });
     }
 
     fn addShapeIssue(self: *Request, path: []const u8, message: []const u8, issue_type: []const u8) !void {
@@ -505,7 +506,7 @@ pub const Request = struct {
                 if (@hasDecl(T, "jsonParse") or @hasDecl(T, "jsonParseFromValue")) return;
                 switch (value) {
                     .string => |str| if (std.meta.stringToEnum(T, str) == null) try self.addShapeIssue(path, "Input should be one of the allowed values", "enum"),
-                    .integer => if (!info.is_exhaustive) {} else try self.addShapeIssue(path, "Input should be one of the allowed values", "enum"),
+                    .integer => if (info.mode == .nonexhaustive) {} else try self.addShapeIssue(path, "Input should be one of the allowed values", "enum"),
                     else => try self.addShapeIssue(path, "Input should be one of the allowed values", "enum"),
                 }
             },
@@ -528,7 +529,7 @@ pub const Request = struct {
                 if (info.is_tuple) return;
                 if (value != .object) return self.addShapeIssue(path, "Input should be a valid object", "model_type");
                 const object = value.object;
-                inline for (info.fields) |field| {
+                inline for (reflect.fields(T)) |field| {
                     const field_path = try self.jsonFieldPath(path, field.name);
                     if (object.get(field.name)) |child| {
                         try self.validateJsonShape(field.type, child, field_path);
@@ -539,7 +540,7 @@ pub const Request = struct {
                 if (@hasDecl(T, "zigmund_forbid_extra") and T.zigmund_forbid_extra) {
                     var it = object.iterator();
                     outer: while (it.next()) |entry| {
-                        inline for (info.fields) |field| {
+                        inline for (reflect.fields(T)) |field| {
                             if (std.mem.eql(u8, entry.key_ptr.*, field.name)) continue :outer;
                         }
                         try self.addShapeIssue(try self.jsonFieldPath(path, entry.key_ptr.*), "Extra inputs are not permitted", "extra_forbidden");
@@ -581,9 +582,9 @@ pub const Request = struct {
 
     pub fn formAsLeaky(self: *Request, comptime T: type) !T {
         switch (@typeInfo(T)) {
-            .@"struct" => |info| {
+            .@"struct" => {
                 var out: T = undefined;
-                inline for (info.fields) |field| {
+                inline for (reflect.fields(T)) |field| {
                     const raw_value = self.formField(field.name) catch {
                         try self.failValidation(.body, field.name, "Invalid form encoding", "form_invalid", self.body);
                         return error.ValidationFailed;
@@ -696,7 +697,7 @@ pub const Request = struct {
                     return error.ValidationFailed;
                 }
 
-                if (ptr.is_const) return data;
+                if (ptr.attrs.@"const") return data;
                 return try self.arena.allocator().dupe(u8, data);
             },
             .@"struct" => {
@@ -943,28 +944,28 @@ pub const Request = struct {
         const ReturnType = info.return_type orelse return null;
         if (!isVoidLikeType(ReturnType)) return null;
 
-        if (info.params.len == 1 and info.params[0].type == T) return .value_only;
-        if (info.params.len == 2 and info.params[0].type == T and info.params[1].type == std.mem.Allocator) {
+        if (info.param_types.len == 1 and info.param_types[0] == T) return .value_only;
+        if (info.param_types.len == 2 and info.param_types[0] == T and info.param_types[1] == std.mem.Allocator) {
             return .value_with_allocator;
         }
-        if (info.params.len == 3 and
-            info.params[0].type == T and
-            info.params[1].type == *Request and
-            info.params[2].type == std.mem.Allocator)
+        if (info.param_types.len == 3 and
+            info.param_types[0] == T and
+            info.param_types[1] == *Request and
+            info.param_types[2] == std.mem.Allocator)
         {
             return .value_with_request_allocator;
         }
 
         if (isPointerType(T)) return null;
 
-        if (info.params.len == 1 and info.params[0].type == *T) return .pointer_only;
-        if (info.params.len == 2 and info.params[0].type == *T and info.params[1].type == std.mem.Allocator) {
+        if (info.param_types.len == 1 and info.param_types[0] == *T) return .pointer_only;
+        if (info.param_types.len == 2 and info.param_types[0] == *T and info.param_types[1] == std.mem.Allocator) {
             return .pointer_with_allocator;
         }
-        if (info.params.len == 3 and
-            info.params[0].type == *T and
-            info.params[1].type == *Request and
-            info.params[2].type == std.mem.Allocator)
+        if (info.param_types.len == 3 and
+            info.param_types[0] == *T and
+            info.param_types[1] == *Request and
+            info.param_types[2] == std.mem.Allocator)
         {
             return .pointer_with_request_allocator;
         }
@@ -1234,8 +1235,8 @@ pub const Request = struct {
 
     fn parseMultipartPartsLeaky(self: *Request) ![]const MultipartPart {
         const boundary = self.multipartBoundary() orelse return error.MissingMultipartBoundary;
-        const boundary_marker = try std.fmt.allocPrint(self.arena.allocator(), "--{s}", .{boundary});
-        const part_delimiter = try std.fmt.allocPrint(self.arena.allocator(), "\r\n--{s}", .{boundary});
+        const boundary_marker = try self.arena.allocator().print("--{s}", .{boundary});
+        const part_delimiter = try self.arena.allocator().print("\r\n--{s}", .{boundary});
 
         if (!std.mem.startsWith(u8, self.body, boundary_marker)) return error.InvalidMultipartBody;
 
@@ -1398,7 +1399,7 @@ pub const Request = struct {
         if (@typeInfo(Base) != .@"struct") return error.UnsupportedType;
 
         var out: Base = undefined;
-        inline for (@typeInfo(Base).@"struct".fields) |field| {
+        inline for (reflect.fields(Base)) |field| {
             const key = parameterModelFieldName(Base, source, field.name, convert_underscores);
 
             if (comptime source == .query and isRepeatedQueryFieldType(field.type)) {
@@ -1453,7 +1454,7 @@ pub const Request = struct {
     fn assignMissingParameterModelField(
         self: *Request,
         comptime Base: type,
-        comptime field: std.builtin.Type.StructField,
+        comptime field: reflect.Field,
         out: *Base,
         comptime source: ParamModelSource,
         key: []const u8,

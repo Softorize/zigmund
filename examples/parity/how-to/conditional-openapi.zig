@@ -7,7 +7,6 @@ const source_page = "how-to/conditional-openapi/";
 /// By setting docs_url, openapi_url, and redoc_url to null in AppConfig,
 /// the documentation endpoints are not registered. In Zigmund this is
 /// configured at app creation time via AppConfig fields.
-
 fn conditionalOpenApiInfo(allocator: std.mem.Allocator) !zigmund.Response {
     return zigmund.Response.json(allocator, .{
         .page = source_page,

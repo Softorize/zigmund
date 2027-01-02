@@ -14,7 +14,6 @@ const source_page = "how-to/separate-openapi-schemas/";
 /// **Dual-use**: When the same struct type is used for both Body(T) and
 /// response_model = T, the generator automatically emits T_Input and T_Output
 /// schemas in the OpenAPI spec so that code generators produce distinct classes.
-
 const CreateItemRequest = struct {
     name: []const u8,
     description: ?[]const u8 = null,

@@ -60,7 +60,7 @@ const OperationIdRegistry = struct {
 
         var suffix: usize = 2;
         while (true) : (suffix += 1) {
-            const with_suffix = try std.fmt.allocPrint(self.allocator, "{s}_{d}", .{ candidate, suffix });
+            const with_suffix = try self.allocator.print("{s}_{d}", .{ candidate, suffix });
             defer self.allocator.free(with_suffix);
             if (try self.addIfUnique(with_suffix)) |registered| {
                 return registered;
@@ -715,7 +715,7 @@ fn collectResponseComponents(
         if (responseComponentName(route.options, list.items, dual_use_type_names) != null) continue;
 
         if (isDualUseTypeName(model_name, dual_use_type_names)) {
-            const output_name = try std.fmt.allocPrint(allocator, "{s}_Output", .{model_name});
+            const output_name = try allocator.print("{s}_Output", .{model_name});
             errdefer allocator.free(output_name);
             try owned_names.append(allocator, output_name);
             try list.append(allocator, .{
@@ -723,7 +723,7 @@ fn collectResponseComponents(
                 .schema = model_schema,
             });
 
-            const input_name = try std.fmt.allocPrint(allocator, "{s}_Input", .{model_name});
+            const input_name = try allocator.print("{s}_Input", .{model_name});
             errdefer allocator.free(input_name);
             try owned_names.append(allocator, input_name);
             // Find the input schema from the route that has this body type.
@@ -882,7 +882,7 @@ fn uniqueParameterComponentName(
 
     var suffix: usize = 2;
     while (true) : (suffix += 1) {
-        const candidate = try std.fmt.allocPrint(allocator, "{s}_{d}", .{ base_name, suffix });
+        const candidate = try allocator.print("{s}_{d}", .{ base_name, suffix });
         errdefer allocator.free(candidate);
         if (hasParameterComponentName(components, candidate)) {
             allocator.free(candidate);
@@ -1028,7 +1028,7 @@ fn uniqueRequestBodyComponentName(
 
     var suffix: usize = 2;
     while (true) : (suffix += 1) {
-        const candidate = try std.fmt.allocPrint(allocator, "{s}_{d}", .{ base_name, suffix });
+        const candidate = try allocator.print("{s}_{d}", .{ base_name, suffix });
         errdefer allocator.free(candidate);
         if (hasRequestBodyComponentName(components, candidate)) {
             allocator.free(candidate);
@@ -1176,7 +1176,7 @@ fn uniqueResponseEntryComponentName(
 
     var suffix: usize = 2;
     while (true) : (suffix += 1) {
-        const candidate = try std.fmt.allocPrint(allocator, "{s}_{d}", .{ base_name, suffix });
+        const candidate = try allocator.print("{s}_{d}", .{ base_name, suffix });
         errdefer allocator.free(candidate);
         if (hasResponseEntryComponentName(components, candidate)) {
             allocator.free(candidate);
@@ -1200,7 +1200,7 @@ fn buildResponseEntryComponentBaseName(
     if (out.items.len > 0 and out.items[out.items.len - 1] != '_') try out.append(allocator, '_');
 
     var status_buf: [3]u8 = undefined;
-    const status_str = try std.fmt.bufPrint(&status_buf, "{d}", .{@intFromEnum(status_code)});
+    const status_str = try std.fmt.bufPrint(&status_buf, "{d}", .{@backingInt(status_code)});
     try appendNormalizedIdentifierPart(&out, allocator, status_str);
     if (out.items.len > 0 and out.items[out.items.len - 1] != '_') try out.append(allocator, '_');
 
@@ -2243,7 +2243,7 @@ fn writeCallbackOrWebhookOperationFields(
     try writeFieldName(writer, "responses");
     try writer.writeAll("{");
     var status_buf: [3]u8 = undefined;
-    const status_str = try std.fmt.bufPrint(&status_buf, "{d}", .{@intFromEnum(options.response_status)});
+    const status_str = try std.fmt.bufPrint(&status_buf, "{d}", .{@backingInt(options.response_status)});
     try writeJsonString(writer, status_str);
     try writer.writeAll(":{");
     try writeFieldName(writer, "description");
@@ -2272,7 +2272,7 @@ fn writeResponsesObject(
     for (entries.items, 0..) |entry, idx| {
         if (idx != 0) try writer.writeAll(",");
         var status_buf: [3]u8 = undefined;
-        const status_str = try std.fmt.bufPrint(&status_buf, "{d}", .{@intFromEnum(entry.status_code)});
+        const status_str = try std.fmt.bufPrint(&status_buf, "{d}", .{@backingInt(entry.status_code)});
         try writeJsonString(writer, status_str);
         try writer.writeAll(":");
         if (try responseEntryComponentName(allocator, entry, response_entry_components)) |component_name| {

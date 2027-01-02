@@ -17,7 +17,7 @@ pub const SqlIntegration = struct {
     pub fn openSession(self: *SqlIntegration, allocator: std.mem.Allocator) ![]u8 {
         const next = self.session_counter.fetchAdd(1, .monotonic) + 1;
         _ = self.active_sessions.fetchAdd(1, .monotonic);
-        return std.fmt.allocPrint(allocator, "{s}#session-{d}", .{ self.dsn, next });
+        return allocator.print("{s}#session-{d}", .{ self.dsn, next });
     }
 
     pub fn closeSession(self: *SqlIntegration, session_token: []const u8) void {

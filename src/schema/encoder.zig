@@ -1,4 +1,5 @@
 const std = @import("std");
+const reflect = @import("../core/reflect.zig");
 
 /// Converts complex Zig types to a JSON-serializable `std.json.Value` tree.
 ///
@@ -58,7 +59,7 @@ pub fn jsonableEncode(allocator: std.mem.Allocator, value: anytype) !std.json.Va
     // Handle structs
     if (@typeInfo(T) == .@"struct") {
         var obj: std.json.ObjectMap = .empty;
-        inline for (std.meta.fields(T)) |field| {
+        inline for (reflect.fields(T)) |field| {
             const fv = @field(value, field.name);
             try obj.put(allocator, field.name, try jsonableEncode(allocator, fv));
         }

@@ -205,7 +205,7 @@ test "mutex lock/unlock" {
 }
 
 test "randomBytes fills buffer" {
-    var buf = [_]u8{0} ** 32;
+    var buf: [32]u8 = @splat(0);
     randomBytes(&buf);
     var nonzero = false;
     for (buf) |b| if (b != 0) {

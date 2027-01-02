@@ -165,9 +165,9 @@ pub fn joinPaths(allocator: std.mem.Allocator, prefix: []const u8, path: []const
 
     const prefix_no_trailing = std.mem.trimEnd(u8, normalized_prefix, "/");
     if (std.mem.eql(u8, path, "/")) {
-        return std.fmt.allocPrint(allocator, "{s}", .{prefix_no_trailing});
+        return allocator.print("{s}", .{prefix_no_trailing});
     }
-    return std.fmt.allocPrint(allocator, "{s}{s}", .{ prefix_no_trailing, path });
+    return allocator.print("{s}{s}", .{ prefix_no_trailing, path });
 }
 
 pub fn isJsonContentType(content_type: []const u8) bool {
@@ -205,7 +205,6 @@ pub fn isWebSocketOriginAllowedForHost(
 }
 
 fn isOriginInList(origin_header: ?[]const u8, allowed_origins: []const []const u8) bool {
-
     const origin = std.mem.trim(u8, origin_header orelse return false, " \t");
     if (origin.len == 0) return false;
 

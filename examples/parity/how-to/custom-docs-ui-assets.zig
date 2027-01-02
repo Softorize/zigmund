@@ -7,7 +7,6 @@ const source_page = "how-to/custom-docs-ui-assets/";
 /// Zigmund embeds Swagger UI and ReDoc assets at compile time,
 /// but the docs endpoint URLs and UI configuration can be customized
 /// through AppConfig fields (docs_url, redoc_url, docs, redoc).
-
 fn customDocsInfo(allocator: std.mem.Allocator) !zigmund.Response {
     return zigmund.Response.json(allocator, .{
         .page = source_page,

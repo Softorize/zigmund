@@ -100,7 +100,8 @@ pub fn internalServerError(allocator: std.mem.Allocator, detail: ?[]const u8) !R
 // ----- helpers -----
 
 fn statusFromU16(code: u16) std.http.Status {
-    return @enumFromInt(code);
+    const narrow = std.math.cast(u10, code) orelse return .internal_server_error;
+    return @fromBackingInt(narrow);
 }
 
 // ----- unit tests -----

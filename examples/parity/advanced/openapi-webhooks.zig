@@ -7,7 +7,6 @@ const source_page = "advanced/openapi-webhooks/";
 /// per-route), webhooks are defined at the application level via
 /// AppConfig.webhooks and appear in the top-level "webhooks" section of
 /// the OpenAPI spec.
-
 fn webhookInfo(_: *zigmund.Request, allocator: std.mem.Allocator) !zigmund.Response {
     return zigmund.Response.json(allocator, .{
         .page = source_page,
@@ -41,7 +40,6 @@ fn webhookInfo(_: *zigmund.Request, allocator: std.mem.Allocator) !zigmund.Respo
 ///           },
 ///       },
 ///   });
-
 pub fn buildExample(app: *zigmund.App) !void {
     try app.get("/advanced/openapi-webhooks", webhookInfo, .{
         .summary = "OpenAPI webhook definition info",

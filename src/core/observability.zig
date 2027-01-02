@@ -28,8 +28,7 @@ pub fn metricsPath(req: *const Request) []const u8 {
 }
 
 pub fn jsonTelemetrySink(event: App.TelemetryEvent, allocator: std.mem.Allocator) !void {
-    const line = try std.fmt.allocPrint(
-        allocator,
+    const line = try allocator.print(
         "{{\"event\":\"telemetry\",\"request_id\":{f},\"correlation_id\":{f},\"trace_id\":{f},\"span_id\":{f},\"method\":{f},\"path\":{f},\"status\":{d},\"latency_us\":{d}}}",
         .{
             std.json.fmt(event.request_id, .{}),
@@ -38,7 +37,7 @@ pub fn jsonTelemetrySink(event: App.TelemetryEvent, allocator: std.mem.Allocator
             std.json.fmt(event.span_id, .{}),
             std.json.fmt(@tagName(event.method), .{}),
             std.json.fmt(event.path, .{}),
-            @intFromEnum(event.status),
+            @backingInt(event.status),
             event.latency_us,
         },
     );
@@ -47,8 +46,7 @@ pub fn jsonTelemetrySink(event: App.TelemetryEvent, allocator: std.mem.Allocator
 }
 
 pub fn jsonTraceSink(event: App.TraceEvent, allocator: std.mem.Allocator) !void {
-    const line = try std.fmt.allocPrint(
-        allocator,
+    const line = try allocator.print(
         "{{\"event\":\"trace\",\"request_id\":{f},\"correlation_id\":{f},\"trace_context\":{f},\"tracestate\":{f},\"baggage\":{f},\"trace_id\":{f},\"span_id\":{f},\"method\":{f},\"path\":{f},\"status\":{d},\"latency_us\":{d}}}",
         .{
             std.json.fmt(event.request_id, .{}),
@@ -60,7 +58,7 @@ pub fn jsonTraceSink(event: App.TraceEvent, allocator: std.mem.Allocator) !void 
             std.json.fmt(event.span_id, .{}),
             std.json.fmt(@tagName(event.method), .{}),
             std.json.fmt(event.path, .{}),
-            @intFromEnum(event.status),
+            @backingInt(event.status),
             event.latency_us,
         },
     );
@@ -73,8 +71,7 @@ pub fn redactedJsonTraceSink(event: App.TraceEvent, allocator: std.mem.Allocator
 }
 
 pub fn jsonAccessLogSink(event: App.AccessLogEvent, allocator: std.mem.Allocator) !void {
-    const line = try std.fmt.allocPrint(
-        allocator,
+    const line = try allocator.print(
         "{{\"event\":\"access_log\",\"request_id\":{f},\"correlation_id\":{f},\"trace_context\":{f},\"tracestate\":{f},\"baggage\":{f},\"trace_id\":{f},\"span_id\":{f},\"method\":{f},\"path\":{f},\"scheme\":{f},\"host\":{f},\"status\":{d},\"latency_us\":{d},\"remote_addr\":{f},\"user_agent\":{f}}}",
         .{
             std.json.fmt(event.request_id, .{}),
@@ -88,7 +85,7 @@ pub fn jsonAccessLogSink(event: App.AccessLogEvent, allocator: std.mem.Allocator
             std.json.fmt(event.path, .{}),
             std.json.fmt(event.scheme, .{}),
             std.json.fmt(event.host, .{}),
-            @intFromEnum(event.status),
+            @backingInt(event.status),
             event.latency_us,
             std.json.fmt(event.remote_addr, .{}),
             std.json.fmt(event.user_agent, .{}),
@@ -103,15 +100,14 @@ pub fn redactedJsonAccessLogSink(event: App.AccessLogEvent, allocator: std.mem.A
 }
 
 pub fn jsonMetricsSink(event: App.MetricsEvent, allocator: std.mem.Allocator) !void {
-    const line = try std.fmt.allocPrint(
-        allocator,
+    const line = try allocator.print(
         "{{\"event\":\"metrics\",\"name\":{f},\"value\":{d},\"method\":{f},\"path\":{f},\"status\":{d},\"latency_us\":{d}}}",
         .{
             std.json.fmt(event.name, .{}),
             event.value,
             std.json.fmt(@tagName(event.method), .{}),
             std.json.fmt(event.path, .{}),
-            @intFromEnum(event.status),
+            @backingInt(event.status),
             event.latency_us,
         },
     );
@@ -120,8 +116,7 @@ pub fn jsonMetricsSink(event: App.MetricsEvent, allocator: std.mem.Allocator) !v
 }
 
 pub fn jsonAuditSink(event: App.AuditEvent, allocator: std.mem.Allocator) !void {
-    const line = try std.fmt.allocPrint(
-        allocator,
+    const line = try allocator.print(
         "{{\"event\":\"audit\",\"category\":{f},\"action\":{f},\"request_id\":{f},\"correlation_id\":{f},\"method\":{f},\"path\":{f},\"detail\":{f}}}",
         .{
             std.json.fmt(event.category, .{}),
