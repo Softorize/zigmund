@@ -142,6 +142,7 @@ http
 http_client
 httpsRedirectMw
 idempotencyMw
+info
 integrations
 jobs
 jsonableEncode
@@ -149,6 +150,7 @@ jwt
 loadConfig
 loadSettings
 loadSettingsFromEnvMap
+log
 mountGraphQl
 mountStaticFiles
 mountVersionedRouters

@@ -495,3 +495,15 @@ test "observability and metrics sinks use route templates for parameterized path
     try std.testing.expectEqual(@as(usize, 4), metrics_event_count);
     try std.testing.expectEqualStrings("/items/{item_id}", metrics_last_path.?);
 }
+
+test "metrics endpoint includes runtime gauges" {
+    var app = try zigmund.App.init(std.testing.allocator, .{ .title = "rt", .version = "1", .metrics_url = "/metrics" });
+    defer app.deinit();
+    var client = zigmund.TestClient.init(std.testing.allocator, &app);
+    var res = try client.get("/metrics");
+    defer res.deinit(std.testing.allocator);
+    try std.testing.expectEqual(.ok, res.status);
+    try std.testing.expect(std.mem.indexOf(u8, res.body, "# TYPE zigmund_connections_active gauge") != null);
+    try std.testing.expect(std.mem.indexOf(u8, res.body, "zigmund_http_requests_in_flight ") != null);
+    try std.testing.expect(std.mem.indexOf(u8, res.body, "zigmund_connections_rejected_total ") != null);
+}

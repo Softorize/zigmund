@@ -1,5 +1,6 @@
 const std = @import("std");
 const http_date = @import("../http/http_date.zig");
+const runtime_stats = @import("../runtime/stats.zig");
 const zio = @import("../runtime/io.zig");
 const types = @import("types.zig");
 const router_mod = @import("router.zig");
@@ -1007,6 +1008,8 @@ pub const App = struct {
     }
 
     fn dispatchWithPipeline(self: *App, req: *Request) !Response {
+        _ = runtime_stats.requests_in_flight.fetchAdd(1, .monotonic);
+        defer _ = runtime_stats.requests_in_flight.fetchSub(1, .monotonic);
         self.prepareRequestContext(req) catch |err| {
             return auth_response.middlewareErrorToResponse(self.allocator, err);
         };
@@ -1124,7 +1127,14 @@ pub const App = struct {
 
         if (self.cfg.metrics_url) |metrics_url| {
             if (req.method == .GET and std.mem.eql(u8, req.path, metrics_url)) {
-                const payload = try self.metrics.renderPrometheus(self.allocator);
+                const registry_text = try self.metrics.renderPrometheus(self.allocator);
+                defer self.allocator.free(registry_text);
+                var text: std.ArrayList(u8) = .empty;
+                errdefer text.deinit(self.allocator);
+                try text.appendSlice(self.allocator, registry_text);
+                var w = zio.listWriter(&text, self.allocator);
+                try runtime_stats.renderPrometheus(&w);
+                const payload = try text.toOwnedSlice(self.allocator);
                 return .{
                     .status = .ok,
                     .body = payload,

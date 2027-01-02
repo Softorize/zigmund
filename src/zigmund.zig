@@ -159,6 +159,8 @@ pub const jwt = @import("security/jwt.zig");
 pub const JwtBearer = jwt.JwtBearer;
 pub const authz = @import("security/authz.zig");
 pub const otlp = @import("integrations/otlp.zig");
+pub const log = @import("core/request_log.zig");
+pub const info = @import("core/info.zig");
 pub const OAuth2PasswordBearer = security.OAuth2PasswordBearer;
 pub const OAuth2ClientCredentialsBearer = security.OAuth2ClientCredentialsBearer;
 pub const OAuth2ImplicitBearer = security.OAuth2ImplicitBearer;
@@ -261,6 +263,7 @@ test {
     _ = @import("runtime/mod.zig");
     _ = @import("runtime/proxy.zig");
     _ = @import("runtime/server.zig");
+    _ = @import("runtime/stats.zig");
     _ = @import("runtime/signals.zig");
     _ = @import("runtime/socket_io.zig");
     _ = @import("runtime/tls_openssl.zig");
@@ -273,6 +276,8 @@ test {
     _ = @import("security/authz.zig");
     _ = @import("http/http_date.zig");
     _ = @import("integrations/otlp.zig");
+    _ = @import("core/request_log.zig");
+    _ = @import("core/info.zig");
     _ = @import("security/password.zig");
     _ = @import("template/ast.zig");
     _ = @import("template/filters.zig");
